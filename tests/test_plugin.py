@@ -191,8 +191,9 @@ def test_http_notify() -> None:
     check("http notify: ok", out.get("ok") is True, str(out))
     check("http notify: route", call["method"] == "POST" and call["path"] == "/api/v1/notifications", str(call))
     body = json.loads(call["body"])
-    check("http notify: payload", body == {"text": "Build OK", "color": "#00FF00",
+    check("http notify: payload", body == {"text": "Build OK", "textColor": "#00FF00",
                                            "icon": "2422", "durationMs": 4000}, str(body))
+    check("http notify: no bare color key", "color" not in body, str(body))
     check("http notify: content-type", call["content_type"] == "application/json")
     server.shutdown()
 
@@ -244,7 +245,7 @@ def test_mqtt_notify() -> None:
     check("mqtt notify: published", out.get("published") is True, str(out))
     check("mqtt notify: confirmed", out.get("confirmed") is True, str(out))
     check("mqtt notify: topic", log and log[-1]["topic"] == "awtrixNG/cmd/notify", str(log))
-    check("mqtt notify: payload", log and json.loads(log[-1]["payload"]) == {"text": "Hola", "color": "#FF0000"}, str(log))
+    check("mqtt notify: payload", log and json.loads(log[-1]["payload"]) == {"text": "Hola", "textColor": "#FF0000"}, str(log))
     broker.close()
 
 

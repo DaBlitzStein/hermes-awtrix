@@ -58,8 +58,12 @@ def _notification(args: Dict[str, Any]) -> dict:
     if not text:
         raise AwtrixError("text is required")
     payload: Dict[str, Any] = {"text": text}
+    # NG 1.3 renamed the colour field: `color` answers 422 unknown field on a
+    # notification, `textColor` is accepted (verified against firmware 1.3.0).
+    if args.get("color") is not None:
+        payload["textColor"] = args["color"]
     optional = {
-        "color": "color", "icon": "icon", "name": "name", "hold": "hold",
+        "icon": "icon", "name": "name", "hold": "hold",
         "stack": "stack", "wakeup": "wakeup", "sound": "sound", "repeat": "repeat",
         "effect": "effect", "overlay": "overlay",
     }
@@ -72,8 +76,10 @@ def _notification(args: Dict[str, Any]) -> dict:
 
 
 def _app_payload(args: Dict[str, Any]) -> dict:
-    optional = ("color", "icon", "text", "effect", "overlay", "palette", "repeat", "lifetimeExpiry")
+    optional = ("icon", "text", "effect", "overlay", "palette", "repeat", "lifetimeExpiry")
     payload = {key: args[key] for key in optional if args.get(key) is not None}
+    if args.get("color") is not None:
+        payload["textColor"] = args["color"]
     if args.get("duration_ms") is not None:
         payload["durationMs"] = int(args["duration_ms"])
     if args.get("lifetime_ms") is not None:
@@ -235,7 +241,7 @@ NOTIFY_SCHEMA = _schema(
     "disappears after its duration unless held.",
     {
         "text": {"type": "string", "description": "Text to show."},
-        "color": {"type": "string", "description": 'Colour, e.g. "#FF8800" or "FF8800".'},
+        "color": {"type": "string", "description": 'Colour, e.g. "#FF8800". Sent as textColor: NG 1.3 rejects a bare "color" field.'},
         "icon": {"type": "string", "description": "Icon id from the clock's icon set, e.g. \"2422\"."},
         "duration_ms": {"type": "integer", "description": "Visible duration in milliseconds (default 5000-ish device value)."},
         "hold": {"type": "boolean", "description": "Keep it on screen until dismissed."},
