@@ -1,0 +1,287 @@
+"""End-to-end tests for the awtrix plugin against local mocks.
+
+No clock and no broker are needed: an HTTP server records what the plugin sends,
+and a small MQTT broker speaks just enough of the protocol to accept CONNECT,
+SUBSCRIBE and PUBLISH and to answer on `<topic>/result`, which is what the clock
+does. Run with:
+
+    python3 tests/test_plugin.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import struct
+import sys
+import threading
+import types
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))          # .../awtrix/tests
+PLUGIN_ROOT = os.path.dirname(PLUGIN_DIR)                        # .../awtrix
+sys.path.insert(0, os.path.dirname(PLUGIN_ROOT))                 # .../plugins, so `awtrix` imports
+
+# The plugin registers through tools.registry; stub it so the handlers can run
+# outside a live gateway. The stub keeps the real JSON contract.
+if "tools.registry" not in sys.modules:
+    tools_pkg = types.ModuleType("tools")
+    registry = types.ModuleType("tools.registry")
+    registry.tool_result = lambda data=None, **kw: json.dumps(data if data is not None else kw)
+    registry.tool_error = lambda message, **extra: json.dumps({"error": str(message), **extra})
+    tools_pkg.registry = registry
+    sys.modules["tools"] = tools_pkg
+    sys.modules["tools.registry"] = registry
+
+import awtrix.awtrix_tools as T  # noqa: E402
+
+FAILURES = []
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    if condition:
+        print(f"ok   {name}")
+    else:
+        print(f"FAIL {name} {detail}")
+        FAILURES.append(name)
+
+
+# -- HTTP mock -------------------------------------------------------------
+class RecordingHandler(BaseHTTPRequestHandler):
+    def _handle(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length).decode() if length else ""
+        self.server.calls.append({
+            "method": self.command,
+            "path": self.path,
+            "content_type": self.headers.get("Content-Type"),
+            "body": body,
+            "auth": self.headers.get("Authorization"),
+        })
+        self.send_response(self.server.status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(self.server.reply.encode())
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _handle
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+def start_http(status: int = 200, reply: str = '{"ok":true}') -> HTTPServer:
+    server = HTTPServer(("127.0.0.1", 0), RecordingHandler)
+    server.calls = []
+    server.status = status
+    server.reply = reply
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+# -- MQTT broker mock ------------------------------------------------------
+def encode_length(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        byte = n % 128
+        n //= 128
+        out.append(byte | 0x80 if n else byte)
+        if not n:
+            return bytes(out)
+
+
+def read_packet(conn: socket.socket):
+    head = conn.recv(1)
+    if not head:
+        return None
+    multiplier, length = 1, 0
+    while True:
+        byte = conn.recv(1)[0]
+        length += (byte & 0x7F) * multiplier
+        if not byte & 0x80:
+            break
+        multiplier *= 128
+    body = b""
+    while len(body) < length:
+        chunk = conn.recv(length - len(body))
+        if not chunk:
+            return None
+        body += chunk
+    return head[0] >> 4, head[0] & 0x0F, body
+
+
+def send(conn: socket.socket, packet_type: int, flags: int, body: bytes) -> None:
+    conn.sendall(bytes([(packet_type << 4) | flags]) + encode_length(len(body)) + body)
+
+
+def mqtt_broker(server: socket.socket, log: list, retained: dict) -> None:
+    while True:
+        try:
+            conn, _ = server.accept()
+        except OSError:
+            return
+        threading.Thread(target=mqtt_connection, args=(conn, log, retained), daemon=True).start()
+
+
+def mqtt_connection(conn: socket.socket, log: list, retained: dict) -> None:
+    try:
+        while True:
+            packet = read_packet(conn)
+            if packet is None:
+                return
+            packet_type, flags, body = packet
+            if packet_type == 1:                      # CONNECT
+                send(conn, 2, 0, b"\x00\x00")          # CONNACK accepted
+            elif packet_type == 8:                     # SUBSCRIBE
+                packet_id = body[:2]
+                (tlen,) = struct.unpack_from("!H", body, 2)
+                topic = body[4:4 + tlen].decode()      # 2 bytes id + 2 bytes length
+                send(conn, 9, 0, packet_id + b"\x00")  # SUBACK qos0
+                if topic in retained:
+                    payload = retained[topic].encode()
+                    send(conn, 3, 0, struct.pack("!H", len(topic)) + topic.encode() + payload)
+            elif packet_type == 3:                     # PUBLISH
+                (tlen,) = struct.unpack_from("!H", body, 0)
+                topic = body[2:2 + tlen].decode()
+                offset = 2 + tlen
+                qos = (flags >> 1) & 0x03
+                if qos:
+                    packet_id = body[offset:offset + 2]
+                    offset += 2
+                    send(conn, 4, 0, packet_id)        # PUBACK
+                payload = body[offset:].decode()
+                log.append({"topic": topic, "payload": payload})
+                if "/cmd/" in topic:                   # the clock answers
+                    answer_topic = topic + "/result"
+                    blob = b'{"ok":true}'
+                    send(conn, 3, 0, struct.pack("!H", len(answer_topic)) + answer_topic.encode() + blob)
+            elif packet_type == 14:                    # DISCONNECT
+                return
+    finally:
+        conn.close()
+
+
+def start_broker(retained: dict | None = None):
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    log: list = []
+    threading.Thread(target=mqtt_broker, args=(server, log, retained or {}), daemon=True).start()
+    return server, log
+
+
+# -- tests -----------------------------------------------------------------
+def set_env(**values) -> None:
+    for key in list(os.environ):
+        if key.startswith("AWTRIX_"):
+            del os.environ[key]
+    os.environ.update({k: str(v) for k, v in values.items()})
+
+
+def json_of(result: str) -> dict:
+    return json.loads(result)
+
+
+def test_http_notify() -> None:
+    server = start_http()
+    set_env(AWTRIX_HOST=f"127.0.0.1:{server.server_port}")
+    out = json_of(T.awtrix_notify({"text": "Build OK", "color": "#00FF00",
+                                   "icon": "2422", "duration_ms": 4000}))
+    call = server.calls[-1]
+    check("http notify: ok", out.get("ok") is True, str(out))
+    check("http notify: route", call["method"] == "POST" and call["path"] == "/api/v1/notifications", str(call))
+    body = json.loads(call["body"])
+    check("http notify: payload", body == {"text": "Build OK", "color": "#00FF00",
+                                           "icon": "2422", "durationMs": 4000}, str(body))
+    check("http notify: content-type", call["content_type"] == "application/json")
+    server.shutdown()
+
+
+def test_http_rejection() -> None:
+    server = start_http(422, '{"ok":false,"error":{"code":"validationFailed","message":"unknown key","field":"duration"}}')
+    set_env(AWTRIX_HOST=f"127.0.0.1:{server.server_port}")
+    out = json_of(T.awtrix_notify({"text": "hola", "duration_ms": 100}))
+    check("http 422: reports field", "field: duration" in out.get("error", ""), str(out))
+    server.shutdown()
+
+
+def test_http_legacy_route() -> None:
+    server = start_http(404, "")
+    set_env(AWTRIX_HOST=f"127.0.0.1:{server.server_port}")
+    # A legacy path is never built by the tools, so the mapper is checked directly.
+    from awtrix.awtrix_transport import explain_http_failure
+    message = explain_http_failure(404, "", "/api/notify")
+    check("legacy route: named", "/api/v1/notifications" in message, message)
+    check("legacy 415: named", "Content-Type" in explain_http_failure(415, "", "/api/v1/notifications"))
+    server.shutdown()
+
+
+def test_http_app_and_control() -> None:
+    server = start_http()
+    set_env(AWTRIX_HOST=f"127.0.0.1:{server.server_port}")
+    T.awtrix_app({"name": "weather", "text": "21.5C", "icon": "2422"})
+    call = server.calls[-1]
+    check("http app set: route", call["method"] == "PUT" and call["path"] == "/api/v1/apps/pushed/weather", str(call))
+    T.awtrix_app({"name": "weather", "action": "delete"})
+    call = server.calls[-1]
+    check("http app delete: route", call["method"] == "DELETE" and call["path"] == "/api/v1/apps/weather", str(call))
+    out = json_of(T.awtrix_control({"action": "brightness", "value": "120"}))
+    call = server.calls[-1]
+    check("http brightness: route", call["path"] == "/api/v1/settings" and json.loads(call["body"]) == {"brightness": 120}, str(call))
+    out = json_of(T.awtrix_control({"action": "power", "value": "false"}))
+    call = server.calls[-1]
+    check("http power: body", json.loads(call["body"]) == {"power": False}, str(call))
+    out = json_of(T.awtrix_app({"name": "bad name!", "text": "x"}))
+    check("app name: rejected", "error" in out, str(out))
+    server.shutdown()
+
+
+def test_mqtt_notify() -> None:
+    broker, log = start_broker()
+    set_env(AWTRIX_MQTT_HOST="127.0.0.1", AWTRIX_MQTT_PORT=broker.getsockname()[1],
+            AWTRIX_MQTT_PREFIX="awtrixNG")
+    out = json_of(T.awtrix_notify({"text": "Hola", "color": "#FF0000"}))
+    check("mqtt notify: published", out.get("published") is True, str(out))
+    check("mqtt notify: confirmed", out.get("confirmed") is True, str(out))
+    check("mqtt notify: topic", log and log[-1]["topic"] == "awtrixNG/cmd/notify", str(log))
+    check("mqtt notify: payload", log and json.loads(log[-1]["payload"]) == {"text": "Hola", "color": "#FF0000"}, str(log))
+    broker.close()
+
+
+def test_mqtt_app_delete_and_retained() -> None:
+    broker, log = start_broker(retained={"awtrixNG/state/device": '{"battery":88,"power":true}'})
+    set_env(AWTRIX_MQTT_HOST="127.0.0.1", AWTRIX_MQTT_PORT=broker.getsockname()[1],
+            AWTRIX_MQTT_PREFIX="awtrixNG")
+    T.awtrix_app({"name": "weather", "action": "delete"})
+    check("mqtt delete: empty payload", log and log[-1]["topic"] == "awtrixNG/cmd/apps/pushed/weather"
+          and log[-1]["payload"] == "", str(log))
+    out = json_of(T.awtrix_info({"what": "device"}))
+    check("mqtt retained: read", out.get("found") is True and out["value"]["battery"] == 88, str(out))
+    broker.close()
+
+
+def test_config_errors() -> None:
+    set_env()
+    out = json_of(T.awtrix_notify({"text": "x"}))
+    check("no config: explained", "No AWTRIX transport configured" in out.get("error", ""), str(out))
+    set_env(AWTRIX_MQTT_HOST="127.0.0.1")
+    out = json_of(T.awtrix_notify({"text": "x", "transport": "mqtt"}))
+    check("mqtt without prefix: explained", "AWTRIX_MQTT_PREFIX" in out.get("error", ""), str(out))
+    set_env(AWTRIX_HOST="192.0.2.30")
+    check("http transport wins by default", T._config({}).transport == "http")
+    set_env(AWTRIX_HOST="192.0.2.30", AWTRIX_MQTT_HOST="127.0.0.1", AWTRIX_MQTT_PREFIX="awtrixNG")
+    check("explicit transport wins", T._config({"transport": "mqtt"}).transport == "mqtt")
+
+
+def main() -> int:
+    for test in (test_http_notify, test_http_rejection, test_http_legacy_route,
+                 test_http_app_and_control, test_mqtt_notify, test_mqtt_app_delete_and_retained,
+                 test_config_errors):
+        print(f"\n== {test.__name__}")
+        test()
+    print("\n%d failure(s)" % len(FAILURES))
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

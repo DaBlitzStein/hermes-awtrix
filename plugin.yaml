@@ -1,0 +1,64 @@
+name: awtrix
+label: AWTRIX
+kind: standalone
+version: 0.1.0
+author: DaBlitzStein
+homepage: https://github.com/DaBlitzStein/hermes-awtrix
+description: >
+  Send notifications and fixed apps to an AWTRIX NG clock (Ulanzi TC001/TC002)
+  over HTTP or MQTT, and read its device state. Talks the NG v1 API only: the
+  older AWTRIX 3 routes are rejected on purpose, with a clear message instead of
+  a silent 404. MQTT publishing uses a small standard-library client, so nothing
+  extra has to be installed for either transport.
+requires_hermes: ">=1.0.0"
+provides_tools:
+  - awtrix_notify
+  - awtrix_app
+  - awtrix_control
+  - awtrix_info
+provides_hooks: []
+optional_env:
+  - name: AWTRIX_HOST
+    description: "Clock address for HTTP, e.g. 192.0.2.10 or http://awtrixng-a1b2c3.local"
+    prompt: "AWTRIX address"
+    password: false
+  - name: AWTRIX_USER
+    description: "HTTP Basic user (only if authEnabled is on in the clock)"
+    prompt: "AWTRIX user"
+    password: false
+  - name: AWTRIX_PASS
+    description: "HTTP Basic password"
+    prompt: "AWTRIX password"
+    password: true
+  - name: AWTRIX_TRANSPORT
+    description: "http, mqtt, or auto (default auto: http when AWTRIX_HOST is set)"
+    prompt: "Transport (http/mqtt/auto)"
+    password: false
+  - name: AWTRIX_MQTT_HOST
+    description: "MQTT broker host"
+    prompt: "Broker host"
+    password: false
+  - name: AWTRIX_MQTT_PORT
+    description: "MQTT broker port (default 1883; 8883 with TLS)"
+    prompt: "Broker port"
+    password: false
+  - name: AWTRIX_MQTT_USER
+    description: "MQTT broker user"
+    prompt: "Broker user"
+    password: false
+  - name: AWTRIX_MQTT_PASS
+    description: "MQTT broker password"
+    prompt: "Broker password"
+    password: true
+  - name: AWTRIX_MQTT_PREFIX
+    description: "Topic prefix configured on the clock (never leave it empty on the device)"
+    prompt: "Topic prefix"
+    password: false
+  - name: AWTRIX_MQTT_TLS
+    description: "1 to use TLS for the broker connection"
+    prompt: "MQTT TLS (0/1)"
+    password: false
+  - name: AWTRIX_MQTT_CA
+    description: "Path to a CA file for the broker's certificate (needed for a self-signed broker)"
+    prompt: "CA file path"
+    password: false

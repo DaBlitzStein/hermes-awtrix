@@ -1,0 +1,13 @@
+# Never commit a real configuration: hosts, users and passwords live in the
+# Hermes profile's .env, resolved through agent.secret_scope.get_secret().
+.env
+.env.*
+*.env
+
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+.DS_Store
