@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 from tools.registry import tool_error, tool_result
 
 from . import awtrix_canvas as canvas
+from . import awtrix_moods
 from .awtrix_payload import PayloadError, build, held
 from .awtrix_transport import (
     AwtrixError,
@@ -331,6 +332,35 @@ def awtrix_icons(args: Dict[str, Any], **_: Any) -> str:
         return _fail(exc)
 
 
+# -- mood ------------------------------------------------------------------
+def awtrix_mood(args: Dict[str, Any], **_: Any) -> str:
+    """Paint a mood (happy, angry, sad, busy, party, plain) from its template."""
+    try:
+        from .awtrix_prefs import data_dir as prefs_data_dir
+        cfg = _config(args)
+        mood = str(args.get("mood") or "plain").lower()
+        payload = awtrix_moods.build(
+            mood, prefs_data_dir(),
+            text=args.get("text"), detail=args.get("detail"),
+            source=args.get("source"), template=args.get("template"),
+        )
+        if args.get("hold") is not None:
+            if args["hold"]:
+                payload["hold"] = True
+                payload.pop("durationMs", None)
+            else:
+                payload.pop("hold", None)
+        if args.get("duration_ms") is not None:
+            payload.pop("hold", None)
+            payload["durationMs"] = int(args["duration_ms"])
+        note = {"mood": mood, "stays": bool(payload.get("hold"))}
+        if cfg.transport == "mqtt":
+            return tool_result(_mqtt(cfg, "notify", payload, note))
+        return tool_result(_http(cfg, "POST", "/api/v1/notifications", payload, note))
+    except (AwtrixError, PayloadError, ValueError) as exc:
+        return _fail(exc)
+
+
 # -- sound -----------------------------------------------------------------
 def awtrix_sound(args: Dict[str, Any], **_: Any) -> str:
     """Play or stop audio: stored MP3, melody, RTTTL, speech or radio."""
@@ -483,3 +513,17 @@ SOUND_SCHEMA = _schema(
      "station": {"type": "string", "description": "Radio station name, index or stream URL."},
      "loop": {"type": "boolean", "description": "Repeat until stopped."},
      "transport": _TRANSPORT}, ["action"])
+
+MOOD_SCHEMA = _schema(
+    "awtrix_mood",
+    "Paint a mood on the clock from its configured template: happy (success), angry "
+    "(failure, holds until dismissed), sad (warning), busy, party or plain. Wording, "
+    "colour, icon and timing come from templates.json.",
+    {"mood": {"type": "string", "enum": ["happy", "angry", "sad", "busy", "party", "plain"]},
+     "text": {"type": "string", "description": "Main word; fills {{text}}."},
+     "detail": {"type": "string", "description": "Detail; fills {{detail}}."},
+     "source": {"type": "string", "description": "Who reports it (ci, monitor, plugin); fills {{source}}."},
+     "template": {"type": "string", "description": "Override the stored template for this call, e.g. \"{{source}} {{text}}\"."},
+     "hold": {"type": "boolean", "description": "Force staying or force expiring, overriding the mood."},
+     "duration_ms": {"type": "integer", "description": "Force a duration, overriding the mood."},
+     "transport": _TRANSPORT}, ["mood"])

@@ -73,6 +73,53 @@ un reloj lento nunca frena al agente.
 
 La configuración vive en `plugin-data/awtrix/notifications.json`.
 
+## Estados, plantillas y webhook
+
+Seis estados con nombre, que valen igual para la herramienta que para el webhook:
+
+| Estado | Cuándo | Texto por defecto | Se queda |
+|---|---|---|---|
+| `happy` | ha salido bien | OK | no |
+| `angry` | ha fallado | FALLO | **sí, hasta descartarlo** |
+| `sad` | aviso | AVISO | no |
+| `busy` | trabajando | TRABAJANDO | no |
+| `party` | celebración, con efecto | GENIAL | no |
+| `plain` | texto libre | — | no |
+
+Cada estado vive en `plugin-data/awtrix/templates.json` con su plantilla, color,
+icono, efecto y duración. En la plantilla se pueden usar `{{text}}`, `{{detail}}`,
+`{{source}}` y `{{mood}}`:
+
+```sh
+hermes awtrix mood                                   # lista los estados
+hermes awtrix mood angry "BUILD"                     # prueba uno
+hermes awtrix template angry "{{source}} {{text}}"   # cambia la plantilla
+```
+
+Los textos se recortan a `max_chars` (20 por defecto): en la matriz caben ocho
+caracteres con holgura, y un aviso largo se corta antes de salir.
+
+### Webhook
+
+Cualquier cosa que sepa hacer un POST puede pintar un estado, sin pasar por un
+turno del agente:
+
+```sh
+curl -X POST http://127.0.0.1:18791/mood \
+  -H "Authorization: Bearer $AWTRIX_WEBHOOK_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"mood":"angry","text":"BUILD","source":"ci"}'
+```
+
+Responde `202 {"accepted":true,"mood":"angry","text":"BUILD"}`; `401` sin token,
+`400` si el estado no existe. Acepta también `{"status":"fail"}` como alias de
+`mood`, y las rutas `/mood`, `/awtrix/mood` y `/webhook`. `GET /health` contesta
+sin token.
+
+Variables: `AWTRIX_WEBHOOK_PORT` (0 lo apaga), `AWTRIX_WEBHOOK_BIND` (por defecto
+`127.0.0.1`) y `AWTRIX_WEBHOOK_TOKEN`. **Sin token no arranca**: es preferible un
+webhook apagado a uno abierto.
+
 ## Configuración
 
 En el `.env` del perfil (`~/.hermes/profiles/<perfil>/.env`):

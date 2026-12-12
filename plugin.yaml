@@ -1,7 +1,7 @@
 name: awtrix
 label: AWTRIX
 kind: standalone
-version: 0.3.0
+version: 0.4.0
 author: DaBlitzStein
 homepage: https://github.com/DaBlitzStein/hermes-awtrix
 description: >
@@ -19,6 +19,7 @@ provides_tools:
   - awtrix_info
   - awtrix_icons
   - awtrix_sound
+  - awtrix_mood
 provides_hooks:
   - pre_approval_request
   - on_human_input_request
@@ -79,3 +80,15 @@ optional_env:
     description: "Path to a CA file for the broker's certificate (needed for a self-signed broker)"
     prompt: "CA file path"
     password: false
+  - name: AWTRIX_WEBHOOK_PORT
+    description: "Port for the mood webhook (0 disables it). POST /mood with a Bearer token."
+    prompt: "Webhook port (0 = off)"
+    password: false
+  - name: AWTRIX_WEBHOOK_BIND
+    description: "Webhook bind address (default 127.0.0.1; 0.0.0.0 exposes it on the LAN)"
+    prompt: "Webhook bind address"
+    password: false
+  - name: AWTRIX_WEBHOOK_TOKEN
+    description: "Shared token the webhook requires. Without it the listener does not start."
+    prompt: "Webhook token"
+    password: true

@@ -55,6 +55,29 @@ and the detail in the chat.
 
 A rejected payload is rejected whole: one unknown key shows nothing.
 
+## Moods: the short way
+
+Six named moods already carry colour, icon, timing and wording, so a success and a
+failure look like themselves instead of like two arbitrary messages:
+
+| Mood | Means | Stays |
+|---|---|---|
+| `happy` | it worked | no |
+| `angry` | it failed | yes, until dismissed |
+| `sad` | warning | no |
+| `busy` | working | no |
+| `party` | shipped, celebration | no |
+| `plain` | free text | no |
+
+Use `awtrix_mood(mood="happy", text="BUILD")` instead of hand-building a
+notification when the message is a verdict. The wording lives in
+`templates.json` (`{{text}}`, `{{detail}}`, `{{source}}`, `{{mood}}`), so quote the
+user's phrasing when they want it changed, then edit the template:
+`hermes awtrix template angry "{{source}} {{text}}"`.
+
+A failure that stays on the panel is useful; a success that stays is clutter.
+That is why `angry` holds and `happy` expires.
+
 ## Read what is on it
 
 | Question | Call |

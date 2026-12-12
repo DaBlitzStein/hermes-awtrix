@@ -21,6 +21,7 @@ _TOOLS = (
     ("awtrix_info", _t.INFO_SCHEMA, _t.awtrix_info, "ℹ️"),
     ("awtrix_icons", _t.ICONS_SCHEMA, _t.awtrix_icons, "🎨"),
     ("awtrix_sound", _t.SOUND_SCHEMA, _t.awtrix_sound, "🔔"),
+    ("awtrix_mood", _t.MOOD_SCHEMA, _t.awtrix_mood, "🙂"),
 )
 
 
@@ -59,11 +60,25 @@ def register(ctx) -> None:
         ctx.register_command(
             "awtrix",
             handler=awtrix_cli.awtrix_command,
-            description="Which Hermes events reach the clock: list, on <cat>, off <cat>, set, test, mute",
-            args_hint="list | on <cat> | off <cat> | set <cat> key=value | test <cat> | mute",
+            description="Which Hermes events reach the clock: list, on <cat>, off <cat>, set, test, mute, mood, template",
+            args_hint="list | on <cat> | off <cat> | set <cat> key=value | test <cat> | mute | mood <name> | template <mood> <text>",
         )
     except Exception as exc:
         log.debug("awtrix: chat command not registered: %s", exc)
+
+    try:
+        from .awtrix_transport import _secret
+        port = int(_secret("AWTRIX_WEBHOOK_PORT", "") or 0)
+        if port > 0:
+            from . import awtrix_webhook
+            awtrix_webhook.start(
+                port,
+                _secret("AWTRIX_WEBHOOK_BIND", "") or "127.0.0.1",
+                _secret("AWTRIX_WEBHOOK_TOKEN", "") or "",
+                awtrix_prefs.data_dir(),
+            )
+    except Exception as exc:
+        log.warning("awtrix: webhook not started: %s", exc)
 
 
 __all__ = ["register"]

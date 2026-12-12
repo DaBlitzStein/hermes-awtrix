@@ -359,11 +359,79 @@ def test_bridge_compose() -> None:
     check("bridge: short truncates", len(awtrix_bridge._short("x" * 40)) == 12)
 
 
+def test_moods() -> None:
+    import tempfile
+    from pathlib import Path
+    from awtrix import awtrix_moods
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        angry = awtrix_moods.build("angry", base)
+        check("mood angry: text", angry["text"] == "FALLO", str(angry))
+        check("mood angry: holds on screen", angry.get("hold") is True, str(angry))
+        happy = awtrix_moods.build("happy", base, text="BUILD")
+        check("mood happy: text and no hold", happy["text"] == "BUILD" and not happy.get("hold"), str(happy))
+        custom = awtrix_moods.build("happy", base, text="OK", source="CI",
+                                    template="{{source}} {{text}}")
+        check("mood: placeholders", custom["text"] == "CI OK", str(custom))
+        long = awtrix_moods.build("plain", base, text="x" * 50)
+        check("mood: truncates to max_chars", len(long["text"]) <= 20, long["text"])
+        try:
+            awtrix_moods.build("nope", base)
+            rejected = False
+        except ValueError:
+            rejected = True
+        check("mood: unknown rejected", rejected)
+
+
+def test_webhook() -> None:
+    import tempfile
+    import threading
+    import urllib.error
+    import urllib.request
+    from pathlib import Path
+    from awtrix import awtrix_webhook
+
+    original = awtrix_webhook.T.awtrix_notify
+    awtrix_webhook.T.awtrix_notify = lambda args: json.dumps({"ok": True, "text": args.get("text")})
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            server = awtrix_webhook.MoodServer(("127.0.0.1", 0), awtrix_webhook.MoodHandler)
+            server.awtrix_token = "secret"
+            server.awtrix_data_dir = Path(tmp)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            port = server.server_address[1]
+
+            def post(payload: dict, token: str | None = "secret"):
+                headers = {"Content-Type": "application/json"}
+                if token:
+                    headers["Authorization"] = f"Bearer {token}"
+                request = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/mood", data=json.dumps(payload).encode(),
+                    headers=headers, method="POST")
+                try:
+                    with urllib.request.urlopen(request, timeout=5) as response:
+                        return response.status, response.read().decode()
+                except urllib.error.HTTPError as exc:
+                    return exc.code, exc.read().decode()
+
+            status, body = post({"mood": "angry", "text": "BUILD"})
+            check("webhook: accepts a mood", status == 202 and "accepted" in body, f"{status} {body}")
+            status, _ = post({"mood": "happy"}, token=None)
+            check("webhook: 401 without token", status == 401, str(status))
+            status, _ = post({"mood": "nope"})
+            check("webhook: 400 on unknown mood", status == 400, str(status))
+            server.shutdown()
+    finally:
+        awtrix_webhook.T.awtrix_notify = original
+
+
 def main() -> int:
     for test in (test_http_notify, test_http_rejection, test_http_legacy_route,
                  test_http_app_and_control, test_mqtt_notify, test_mqtt_app_delete_and_retained,
                  test_config_errors, test_hold_and_lifetime, test_palette_and_effects,
-                 test_canvas_png, test_notification_menu, test_bridge_compose):
+                 test_canvas_png, test_notification_menu, test_bridge_compose,
+                 test_moods, test_webhook):
         print(f"\n== {test.__name__}")
         test()
     print("\n%d failure(s)" % len(FAILURES))

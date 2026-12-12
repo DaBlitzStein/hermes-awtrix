@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import awtrix_moods
 from . import awtrix_prefs as prefs_mod
 from . import awtrix_tools as T
 
 USAGE = (
     "awtrix list | on <category> | off <category> | mute | unmute | "
-    "set <category> key=value ... | test <category>"
+    "set <category> key=value ... | test <category> | mood [name] [text] | "
+    "template <mood> <template>"
 )
 
 SETTABLE = {"color", "icon", "hold", "duration_ms"}
@@ -94,6 +96,22 @@ def test_category(category: str) -> str:
     return f"test {category}: enviado ({out.get('transport')}, ok={bool(out.get('ok') or out.get('confirmed'))})"
 
 
+def test_mood(mood: str, text: Optional[str] = None) -> str:
+    out = json.loads(T.awtrix_mood({"mood": mood, "text": text}))
+    if out.get("error"):
+        return f"mood {mood}: {out['error']}"
+    return f"mood {mood}: {out.get('text', '')} ({out.get('transport')})"
+
+
+def set_template(mood: str, template: str) -> str:
+    data = awtrix_moods.load(prefs_mod.data_dir())
+    if mood not in data["moods"]:
+        return f"unknown mood: {mood}. Known: {', '.join(sorted(data['moods']))}"
+    data["moods"][mood]["template"] = template
+    awtrix_moods.save(prefs_mod.data_dir(), data)
+    return f"{mood} template: {template}"
+
+
 def run(raw: str) -> str:
     """One entry point for the CLI and the chat command."""
     parts = (raw or "").strip().split()
@@ -120,6 +138,14 @@ def run(raw: str) -> str:
             if not rest:
                 return USAGE
             return test_category(rest[0].lower())
+        if action == "mood":
+            if not rest:
+                return "\n".join(awtrix_moods.menu_lines(prefs_mod.data_dir()))
+            return test_mood(rest[0].lower(), " ".join(rest[1:]) or None)
+        if action == "template":
+            if len(rest) < 2:
+                return "usage: awtrix template <mood> <template with {{text}}>"
+            return set_template(rest[0].lower(), " ".join(rest[1:]))
         return USAGE
     except SystemExit as exc:  # argparse-style errors read as text here
         return str(exc)
@@ -128,7 +154,8 @@ def run(raw: str) -> str:
 # -- CLI -------------------------------------------------------------------
 def setup_cli(parser) -> None:
     parser.add_argument("action", nargs="?", default="list",
-                        choices=["list", "on", "off", "set", "test", "mute", "unmute"])
+                        choices=["list", "on", "off", "set", "test", "mute", "unmute",
+                                 "mood", "template"])
     parser.add_argument("category", nargs="?", help="category name (see `hermes awtrix list`)")
     parser.add_argument("values", nargs="*", help="for set: key=value pairs")
 
