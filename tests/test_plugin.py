@@ -319,11 +319,51 @@ def test_canvas_png() -> None:
     check("shape: unknown rejected", rejected)
 
 
+def test_notification_menu() -> None:
+    import tempfile
+    from pathlib import Path
+    from awtrix import awtrix_cli, awtrix_prefs
+
+    original = awtrix_prefs.data_dir
+    with tempfile.TemporaryDirectory() as tmp:
+        awtrix_prefs.data_dir = lambda: Path(tmp)  # type: ignore[assignment]
+        try:
+            menu = awtrix_cli.run("")
+            check("menu: lists categories", "attention" in menu and "session" in menu, menu[:80])
+            check("menu: attention on by default", "[x] attention" in menu, menu[:120])
+            check("menu: tools off by default", "[ ] tools" in menu)
+            awtrix_cli.run("on tools")
+            check("menu: on toggles", "[x] tools" in awtrix_cli.run("list"))
+            awtrix_cli.run("off tools")
+            check("menu: off toggles", "[ ] tools" in awtrix_cli.run("list"))
+            awtrix_cli.run("set session color=#00FF00 duration_ms=2000")
+            awtrix_cli.run("on session")
+            stored = awtrix_prefs.load(Path(tmp))
+            check("menu: set persists", stored["categories"]["session"]["color"] == "#00FF00"
+                  and stored["categories"]["session"]["duration_ms"] == 2000, str(stored["categories"]["session"]))
+            awtrix_cli.run("mute")
+            prefs = awtrix_prefs.load(Path(tmp))
+            check("menu: mute silences everything", not awtrix_prefs.enabled(prefs, "session"))
+            awtrix_cli.run("unmute")
+            prefs = awtrix_prefs.load(Path(tmp))
+            check("menu: unmute restores", awtrix_prefs.enabled(prefs, "session"))
+        finally:
+            awtrix_prefs.data_dir = original  # type: ignore[assignment]
+
+
+def test_bridge_compose() -> None:
+    from awtrix import awtrix_bridge
+    check("bridge: approval text", (awtrix_bridge._compose("pre_approval_request", {"pattern_key": "rm"}) or "").startswith("APROBAR"))
+    check("bridge: message text", (awtrix_bridge._compose("post_gateway_admission", {"platform": "telegram"}) or "").startswith("MSG"))
+    check("bridge: unknown hook", awtrix_bridge._compose("nothing_here", {}) is None)
+    check("bridge: short truncates", len(awtrix_bridge._short("x" * 40)) == 12)
+
+
 def main() -> int:
     for test in (test_http_notify, test_http_rejection, test_http_legacy_route,
                  test_http_app_and_control, test_mqtt_notify, test_mqtt_app_delete_and_retained,
                  test_config_errors, test_hold_and_lifetime, test_palette_and_effects,
-                 test_canvas_png):
+                 test_canvas_png, test_notification_menu, test_bridge_compose):
         print(f"\n== {test.__name__}")
         test()
     print("\n%d failure(s)" % len(FAILURES))

@@ -1,7 +1,7 @@
 name: awtrix
 label: AWTRIX
 kind: standalone
-version: 0.2.0
+version: 0.3.0
 author: DaBlitzStein
 homepage: https://github.com/DaBlitzStein/hermes-awtrix
 description: >
@@ -19,7 +19,21 @@ provides_tools:
   - awtrix_info
   - awtrix_icons
   - awtrix_sound
-provides_hooks: []
+provides_hooks:
+  - pre_approval_request
+  - on_human_input_request
+  - on_session_start
+  - on_session_end
+  - post_gateway_admission
+  - post_tool_call
+  - api_request_error
+  - kanban_task_completed
+  - kanban_task_blocked
+  - subagent_start
+  - subagent_stop
+  - agent_loop_stopped
+  - post_compaction
+  - post_curator_run
 optional_env:
   - name: AWTRIX_HOST
     description: "Clock address for HTTP, e.g. 192.0.2.10 or http://awtrixng-a1b2c3.local"

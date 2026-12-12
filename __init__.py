@@ -1,15 +1,18 @@
-"""awtrix — notifications, apps, icons and control for an AWTRIX NG clock.
+"""awtrix — the clock as part of Hermes: tools, system notifications and a menu.
 
-Six tools over one transport layer: `awtrix_notify`, `awtrix_app`,
-`awtrix_control`, `awtrix_info`, `awtrix_icons` and `awtrix_sound`. HTTP and
-MQTT are both supported; the MQTT path reports whether the clock itself answered.
+Six tools (`awtrix_notify`, `awtrix_app`, `awtrix_control`, `awtrix_info`,
+`awtrix_icons`, `awtrix_sound`), a bridge that turns chosen Hermes events into
+panel messages, and `/awtrix` (plus `hermes awtrix`) to choose which ones.
 """
 
 from __future__ import annotations
 
+import logging
+
 from . import awtrix_tools as _t
 
 TOOLSET = "awtrix"
+log = logging.getLogger("hermes.plugins.awtrix")
 
 _TOOLS = (
     ("awtrix_notify", _t.NOTIFY_SCHEMA, _t.awtrix_notify, "📟"),
@@ -33,6 +36,34 @@ def register(ctx) -> None:
             emoji=emoji,
             description=schema["description"],
         )
+
+    from . import awtrix_bridge, awtrix_cli, awtrix_prefs
+
+    try:
+        awtrix_bridge.register(ctx, awtrix_prefs.data_dir())
+    except Exception as exc:  # a broken hook must not stop the tools loading
+        log.warning("awtrix: hooks not registered: %s", exc)
+
+    try:
+        ctx.register_cli_command(
+            name="awtrix",
+            help="Choose which Hermes events reach the clock",
+            description="Notification menu for the awtrix plugin: list, on, off, set, test, mute.",
+            setup_fn=awtrix_cli.setup_cli,
+            handler_fn=awtrix_cli.handle_cli,
+        )
+    except Exception as exc:
+        log.debug("awtrix: CLI not registered: %s", exc)
+
+    try:
+        ctx.register_command(
+            "awtrix",
+            handler=awtrix_cli.awtrix_command,
+            description="Which Hermes events reach the clock: list, on <cat>, off <cat>, set, test, mute",
+            args_hint="list | on <cat> | off <cat> | set <cat> key=value | test <cat> | mute",
+        )
+    except Exception as exc:
+        log.debug("awtrix: chat command not registered: %s", exc)
 
 
 __all__ = ["register"]

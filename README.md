@@ -39,6 +39,40 @@ separados por comas.
 
 La respuesta incluye `stays`, que dice cuál de los tres casos se ha aplicado.
 
+## Qué eventos del sistema llegan al reloj
+
+El plugin se suscribe a catorce eventos de Hermes y deja apagados todos menos uno.
+El menú se abre en el chat con `/awtrix` y en la shell con `hermes awtrix`:
+
+```
+awtrix list                     menú con una casilla por categoría
+awtrix on attention             aprobaciones y peticiones al humano
+awtrix off tools                llamadas a herramientas; ruidoso, apagado
+awtrix set attention color=#FF0000 icon=alert.gif duration_ms=6000
+awtrix test attention           manda una muestra ahora
+awtrix mute | unmute            silencia todo sin perder la elección
+```
+
+| Categoría | Eventos | Por defecto |
+|---|---|---|
+| `attention` | aprobación de comando, pregunta al humano | **encendida** |
+| `session` | inicio y fin de sesión | apagada |
+| `message` | mensaje entrante de un canal | apagada |
+| `tools` | cada llamada a herramienta | apagada |
+| `errors` | error de proveedor o de API | apagada |
+| `kanban` | tarea completada o bloqueada | apagada |
+| `subagent` | subagente empieza o termina | apagada |
+| `interrupt` | turno interrumpido | apagada |
+| `compact` | compresión de contexto | apagada |
+| `curator` | pasada del curador | apagada |
+
+Los cambios se aplican en el acto: los hooks se registran una vez y consultan la
+configuración en cada evento. Hay un intervalo mínimo por categoría (3 s por
+defecto) para que una ráfaga no inunde la matriz, y el envío va en un hilo aparte:
+un reloj lento nunca frena al agente.
+
+La configuración vive en `plugin-data/awtrix/notifications.json`.
+
 ## Configuración
 
 En el `.env` del perfil (`~/.hermes/profiles/<perfil>/.env`):
