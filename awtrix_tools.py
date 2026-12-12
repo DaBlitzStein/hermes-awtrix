@@ -1,29 +1,35 @@
-"""The four AWTRIX tools: notify, app, control, info.
+"""The AWTRIX tools: notify, app, control, info, icons and sound.
 
-Every tool routes through the same transport layer, so HTTP and MQTT behave the
-same from the agent's point of view. Unknown payload keys are never forwarded:
-AWTRIX NG rejects the whole body on one unknown key, so the schema is the
-whitelist.
+Every tool goes through the same transport layer, so HTTP and MQTT behave the
+same from the agent's point of view. Payload keys are mapped in
+``awtrix_payload``: AWTRIX NG rejects the whole body on one unknown key, so the
+schema is the whitelist.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from typing import Any, Dict, Optional
 
 from tools.registry import tool_error, tool_result
 
+from . import awtrix_canvas as canvas
+from .awtrix_payload import PayloadError, build, held
 from .awtrix_transport import (
     AwtrixError,
     Config,
     explain_http_failure,
     http_request,
+    http_upload,
     load_config,
     mqtt_command,
     mqtt_read_retained,
 )
 
 APP_NAME = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+ICON_FILE = re.compile(r"^[A-Za-z0-9_-]{1,32}\.(png|gif)$", re.IGNORECASE)
 
 _TOOLSET = "awtrix"
 
@@ -42,163 +48,194 @@ def _fail(exc: Exception) -> str:
     return tool_error(str(exc))
 
 
-def _http_ok(cfg: Config, method: str, path: str, payload: Optional[dict] = None) -> dict:
+def _http(cfg: Config, method: str, path: str, payload: Optional[dict] = None,
+          note: Optional[dict] = None) -> dict:
     status, body = http_request(cfg, method, path, payload)
     if status >= 400:
         raise AwtrixError(explain_http_failure(status, body, path))
     result: Dict[str, Any] = {"ok": True, "transport": "http", "status": status, "path": path}
     if body.strip():
         result["response"] = body
+    if note:
+        result.update(note)
     return result
 
 
-# -- payload builders ------------------------------------------------------
-def _notification(args: Dict[str, Any]) -> dict:
-    text = (args.get("text") or "").strip()
-    if not text:
-        raise AwtrixError("text is required")
-    payload: Dict[str, Any] = {"text": text}
-    # NG 1.3 renamed the colour field: `color` answers 422 unknown field on a
-    # notification, `textColor` is accepted (verified against firmware 1.3.0).
-    if args.get("color") is not None:
-        payload["textColor"] = args["color"]
-    optional = {
-        "icon": "icon", "name": "name", "hold": "hold",
-        "stack": "stack", "wakeup": "wakeup", "sound": "sound", "repeat": "repeat",
-        "effect": "effect", "overlay": "overlay",
-    }
-    for key, source in optional.items():
-        if args.get(source) is not None:
-            payload[key] = args[source]
-    if args.get("duration_ms") is not None:
-        payload["durationMs"] = int(args["duration_ms"])
-    return payload
+def _mqtt(cfg: Config, command: str, payload: Optional[dict] = None,
+          note: Optional[dict] = None) -> dict:
+    result = mqtt_command(cfg, command, payload)
+    if note:
+        result.update(note)
+    return result
 
 
-def _app_payload(args: Dict[str, Any]) -> dict:
-    optional = ("icon", "text", "effect", "overlay", "palette", "repeat", "lifetimeExpiry")
-    payload = {key: args[key] for key in optional if args.get(key) is not None}
-    if args.get("color") is not None:
-        payload["textColor"] = args["color"]
-    if args.get("duration_ms") is not None:
-        payload["durationMs"] = int(args["duration_ms"])
-    if args.get("lifetime_ms") is not None:
-        payload["lifetimeMs"] = int(args["lifetime_ms"])
-    if not payload:
-        raise AwtrixError("nothing to show: pass at least text, icon, draw or a duration")
-    return payload
-
-
-def _check_name(name: str) -> str:
+def _check_name(name: str, what: str = "app name") -> str:
     if not APP_NAME.match(name or ""):
-        raise AwtrixError("app name must match [A-Za-z0-9_-]{1,32}")
+        raise AwtrixError(f"{what} must match [A-Za-z0-9_-]{{1,32}}")
     return name
 
 
-# -- tools -----------------------------------------------------------------
+def _bool(value: Any, message: str) -> bool:
+    if value is None:
+        raise AwtrixError(message)
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+# -- notify ----------------------------------------------------------------
 def awtrix_notify(args: Dict[str, Any], **_: Any) -> str:
-    """POST /api/v1/notifications, or publish <prefix>/cmd/notify."""
+    """Ephemeral message that interrupts the rotation."""
     try:
         cfg = _config(args)
-        payload = _notification(args)
+        payload = build(args, notification=True)
+        note = {"stays": held(args)}
         if cfg.transport == "mqtt":
-            return tool_result(mqtt_command(cfg, "notify", payload))
-        return tool_result(_http_ok(cfg, "POST", "/api/v1/notifications", payload))
-    except AwtrixError as exc:
+            return tool_result(_mqtt(cfg, "notify", payload, note))
+        return tool_result(_http(cfg, "POST", "/api/v1/notifications", payload, note))
+    except (AwtrixError, PayloadError) as exc:
         return _fail(exc)
 
 
+# -- apps ------------------------------------------------------------------
 def awtrix_app(args: Dict[str, Any], **_: Any) -> str:
-    """Create, update or delete a pushed app that stays in the rotation."""
+    """Pushed app: set, delete, or reorder the rotation."""
     try:
         cfg = _config(args)
-        name = _check_name(args.get("name") or "")
         action = (args.get("action") or "set").lower()
-        if action not in {"set", "delete"}:
-            raise AwtrixError("action must be set or delete")
-        if cfg.transport == "mqtt":
-            if action == "delete":
-                # NG keeps the AWTRIX 3 habit on MQTT: an empty payload removes the app.
-                return tool_result(mqtt_command(cfg, f"apps/pushed/{name}", None))
-            return tool_result(mqtt_command(cfg, f"apps/pushed/{name}", _app_payload(args)))
+
+        if action == "order":
+            names = args.get("order")
+            if not isinstance(names, list) or not names:
+                raise AwtrixError("order needs a list of app names")
+            names = [_check_name(str(n)) for n in names]
+            if cfg.transport == "mqtt":
+                raise AwtrixError("reordering the rotation has no MQTT topic; use HTTP")
+            return tool_result(_http(cfg, "PUT", "/api/v1/apps/order", {"order": names}))
+
+        name = _check_name(str(args.get("name") or ""))
         if action == "delete":
-            return tool_result(_http_ok(cfg, "DELETE", f"/api/v1/apps/{name}"))
-        return tool_result(_http_ok(cfg, "PUT", f"/api/v1/apps/pushed/{name}", _app_payload(args)))
-    except AwtrixError as exc:
+            if cfg.transport == "mqtt":
+                # NG keeps the AWTRIX 3 habit on MQTT: an empty payload removes the app.
+                return tool_result(_mqtt(cfg, f"apps/pushed/{name}", None))
+            return tool_result(_http(cfg, "DELETE", f"/api/v1/apps/{name}"))
+
+        payload = build(args)
+        if cfg.transport == "mqtt":
+            return tool_result(_mqtt(cfg, f"apps/pushed/{name}", payload))
+        return tool_result(_http(cfg, "PUT", f"/api/v1/apps/pushed/{name}", payload))
+    except (AwtrixError, PayloadError) as exc:
         return _fail(exc)
 
 
-_CONTROL_HTTP = {
-    "next": ("POST", "/api/v1/apps/next", None),
-    "previous": ("POST", "/api/v1/apps/previous", None),
-    "dismiss": ("DELETE", "/api/v1/notifications/active", None),
-    "reboot": ("POST", "/api/v1/device/reboot", None),
-}
-
-_CONTROL_MQTT = {
-    "next": "apps/next",
-    "previous": "apps/previous",
-    "dismiss": "notify/dismiss",
-    "reboot": "device/reboot",
+# -- control ---------------------------------------------------------------
+_SIMPLE = {
+    "next": ("POST", "/api/v1/apps/next", "apps/next"),
+    "previous": ("POST", "/api/v1/apps/previous", "apps/previous"),
+    "reboot": ("POST", "/api/v1/device/reboot", "device/reboot"),
 }
 
 
 def awtrix_control(args: Dict[str, Any], **_: Any) -> str:
-    """Display, brightness, rotation and notification control."""
+    """Display, rotation, notifications, indicators, mood light and power."""
     try:
         cfg = _config(args)
         action = (args.get("action") or "").lower()
 
-        if action in _CONTROL_HTTP:
+        if action in _SIMPLE:
+            method, path, topic = _SIMPLE[action]
             if cfg.transport == "mqtt":
-                return tool_result(mqtt_command(cfg, _CONTROL_MQTT[action]))
-            method, path, body = _CONTROL_HTTP[action]
-            return tool_result(_http_ok(cfg, method, path, body))
+                return tool_result(_mqtt(cfg, topic))
+            return tool_result(_http(cfg, method, path))
 
         if action == "power":
-            raw = args.get("value")
-            if raw is None:
-                raise AwtrixError("power needs value true or false")
-            enabled = raw if isinstance(raw, bool) else str(raw).strip().lower() in {"1", "true", "yes", "on"}
-            body = {"power": enabled}
-            if cfg.transport == "mqtt":
-                return tool_result(mqtt_command(cfg, "display", body))
-            return tool_result(_http_ok(cfg, "PATCH", "/api/v1/display", body))
+            body = {"power": _bool(args.get("value"), "power needs value true or false")}
+            return tool_result(_mqtt(cfg, "display", body) if cfg.transport == "mqtt"
+                               else _http(cfg, "PATCH", "/api/v1/display", body))
 
         if action == "overlay":
             overlay = args.get("value")
             if overlay is None:
-                raise AwtrixError('overlay needs a value: a weather name or "" to clear')
+                raise AwtrixError('overlay needs a value: a name from capabilities.overlays, or "" to clear')
             body = {"overlay": str(overlay)}
-            if cfg.transport == "mqtt":
-                return tool_result(mqtt_command(cfg, "display", body))
-            return tool_result(_http_ok(cfg, "PATCH", "/api/v1/display", body))
+            return tool_result(_mqtt(cfg, "display", body) if cfg.transport == "mqtt"
+                               else _http(cfg, "PATCH", "/api/v1/display", body))
 
         if action == "brightness":
             try:
-                value = int(args.get("value"))
+                level = int(args.get("value"))
             except (TypeError, ValueError) as exc:
                 raise AwtrixError("brightness needs an integer 0-255") from exc
-            if not 0 <= value <= 255:
+            if not 0 <= level <= 255:
                 raise AwtrixError("brightness must be 0-255")
-            body = {"brightness": value}
-            if cfg.transport == "mqtt":
-                return tool_result(mqtt_command(cfg, "settings", body))
-            return tool_result(_http_ok(cfg, "PATCH", "/api/v1/settings", body))
+            body = {"brightness": level}
+            return tool_result(_mqtt(cfg, "settings", body) if cfg.transport == "mqtt"
+                               else _http(cfg, "PATCH", "/api/v1/settings", body))
 
         if action == "switch":
-            name = _check_name(args.get("value") or "")
+            name = _check_name(str(args.get("value") or ""))
+            return tool_result(_mqtt(cfg, "apps/switch", {"name": name}) if cfg.transport == "mqtt"
+                               else _http(cfg, "PUT", "/api/v1/apps/active", {"name": name}))
+
+        if action == "dismiss":
+            name = str(args.get("value") or "active")
             if cfg.transport == "mqtt":
-                return tool_result(mqtt_command(cfg, "apps/switch", {"name": name}))
-            return tool_result(_http_ok(cfg, "PUT", "/api/v1/apps/active", {"name": name}))
+                topic = "notify/dismiss" if name == "active" else f"notify/dismiss/{_check_name(name)}"
+                return tool_result(_mqtt(cfg, topic))
+            path = "/api/v1/notifications/" + ("active" if name == "active" else _check_name(name))
+            return tool_result(_http(cfg, "DELETE", path))
+
+        if action == "sleep":
+            try:
+                duration = int(args.get("value"))
+            except (TypeError, ValueError) as exc:
+                raise AwtrixError("sleep needs duration in milliseconds") from exc
+            if duration <= 0:
+                raise AwtrixError("sleep duration must be positive")
+            body = {"durationMs": duration}
+            return tool_result(_mqtt(cfg, "device/sleep", body) if cfg.transport == "mqtt"
+                               else _http(cfg, "POST", "/api/v1/device/sleep", body))
+
+        if action == "moodlight":
+            value = str(args.get("value") or "").strip()
+            if value.lower() in {"", "off", "0", "false"}:
+                if cfg.transport == "mqtt":
+                    return tool_result(_mqtt(cfg, "display/moodlight", None))
+                return tool_result(_http(cfg, "DELETE", "/api/v1/display/moodlight"))
+            body: Dict[str, Any] = {"color": value}
+            if args.get("brightness") is not None:
+                body["brightness"] = int(args["brightness"])
+            return tool_result(_mqtt(cfg, "display/moodlight", body) if cfg.transport == "mqtt"
+                               else _http(cfg, "PUT", "/api/v1/display/moodlight", body))
+
+        if action == "indicator":
+            try:
+                index = int(args.get("value"))
+            except (TypeError, ValueError) as exc:
+                raise AwtrixError("indicator needs value 1, 2 or 3") from exc
+            if index not in (1, 2, 3):
+                raise AwtrixError("indicator id must be 1, 2 or 3")
+            if args.get("color") in (None, "", 0, "off"):
+                if cfg.transport == "mqtt":
+                    return tool_result(_mqtt(cfg, f"indicators/{index}", None))
+                return tool_result(_http(cfg, "DELETE", f"/api/v1/indicators/{index}"))
+            body = {"color": str(args["color"])}
+            if args.get("blink_ms") is not None:
+                body["blinkMs"] = int(args["blink_ms"])
+            if args.get("fade_ms") is not None:
+                body["fadeMs"] = int(args["fade_ms"])
+            return tool_result(_mqtt(cfg, f"indicators/{index}", body) if cfg.transport == "mqtt"
+                               else _http(cfg, "PUT", f"/api/v1/indicators/{index}", body))
 
         raise AwtrixError(
-            "action must be one of: power, brightness, overlay, next, previous, switch, dismiss, reboot"
+            "action must be one of: power, brightness, overlay, next, previous, switch, "
+            "dismiss, sleep, reboot, moodlight, indicator"
         )
-    except AwtrixError as exc:
+    except (AwtrixError, PayloadError) as exc:
         return _fail(exc)
 
 
+# -- info ------------------------------------------------------------------
 def awtrix_info(args: Dict[str, Any], **_: Any) -> str:
     """Read device state. HTTP asks the device; MQTT reads the retained state topic."""
     try:
@@ -209,13 +246,123 @@ def awtrix_info(args: Dict[str, Any], **_: Any) -> str:
             "settings": "/api/v1/settings",
             "capabilities": "/api/v1/capabilities",
             "app": "/api/v1/apps/active",
+            "apps": "/api/v1/apps",
+            "icons": "/api/v1/files?dir=/ICONS",
+            "audio": "/api/v1/audio",
         }
         if what not in paths:
-            raise AwtrixError("what must be device, settings, capabilities or app")
+            raise AwtrixError("what must be device, settings, capabilities, app, apps, icons or audio")
+        if what == "app":
+            # There is no GET /api/v1/apps/active (only PUT); device.currentApp is the truth.
+            if cfg.transport == "mqtt":
+                return tool_result(mqtt_read_retained(cfg, "apps/active"))
+            status, body = http_request(cfg, "GET", "/api/v1/device")
+            if status >= 400:
+                raise AwtrixError(explain_http_failure(status, body, "/api/v1/device"))
+            try:
+                current = json.loads(body).get("currentApp")
+            except json.JSONDecodeError as exc:
+                raise AwtrixError("the clock answered with something that is not JSON") from exc
+            return tool_result({"ok": True, "transport": "http", "app": current})
         if cfg.transport == "mqtt":
-            subtopic = "apps/active" if what == "app" else what
-            return tool_result(mqtt_read_retained(cfg, subtopic))
-        return tool_result(_http_ok(cfg, "GET", paths[what]))
+            if what in {"device", "settings", "capabilities"}:
+                return tool_result(mqtt_read_retained(cfg, what))
+            raise AwtrixError(f"{what} has no MQTT state topic; use HTTP")
+        return tool_result(_http(cfg, "GET", paths[what]))
+    except AwtrixError as exc:
+        return _fail(exc)
+
+
+# -- icons -----------------------------------------------------------------
+def awtrix_icons(args: Dict[str, Any], **_: Any) -> str:
+    """List, create, upload, rename or delete icons on the clock."""
+    try:
+        cfg = _config(args)
+        if cfg.transport == "mqtt":
+            raise AwtrixError("icons are managed over HTTP only")
+        action = (args.get("action") or "list").lower()
+
+        if action == "list":
+            return tool_result(_http(cfg, "GET", "/api/v1/files?dir=/ICONS"))
+
+        if action == "generate":
+            shape = str(args.get("shape") or "dot")
+            colour = canvas.parse_color(str(args.get("color") or "#FFFFFF"))
+            grid = canvas.draw_shape(shape, colour)
+            content = canvas.encode_gif(grid)
+            name = _check_name(str(args.get("name") or ("gen-" + shape)), "icon name") + ".gif"
+            status, body = http_upload(cfg, "/api/v1/files?dir=/ICONS", name, content)
+            if status >= 400:
+                raise AwtrixError(explain_http_failure(status, body, "/api/v1/files"))
+            return tool_result({"ok": True, "transport": "http", "status": status, "name": name,
+                                "bytes": len(content), "preview": canvas.preview(grid)})
+
+        if action == "upload":
+            source = str(args.get("path") or "")
+            if not source or not os.path.isfile(source):
+                raise AwtrixError("upload needs an existing path to a PNG or GIF")
+            with open(source, "rb") as handle:
+                content = handle.read()
+            name = _check_name(str(args.get("name") or os.path.basename(source)), "icon name")
+            if not name.lower().endswith((".png", ".gif")):
+                name += ".png"
+            ctype = "image/gif" if name.lower().endswith(".gif") else "image/png"
+            status, body = http_upload(cfg, "/api/v1/files?dir=/ICONS", name, content, ctype)
+            if status >= 400:
+                raise AwtrixError(explain_http_failure(status, body, "/api/v1/files"))
+            return tool_result({"ok": True, "transport": "http", "status": status,
+                                "name": name, "bytes": len(content)})
+
+        if action == "delete":
+            name = str(args.get("name") or "")
+            if not ICON_FILE.match(name):
+                raise AwtrixError("delete needs a file name like alarm.png")
+            return tool_result(_http(cfg, "DELETE", f"/api/v1/files?path=/ICONS/{name}"))
+
+        if action == "rename":
+            name = str(args.get("name") or "")
+            new = str(args.get("new_name") or "")
+            if not ICON_FILE.match(name) or not ICON_FILE.match(new):
+                raise AwtrixError("rename needs both name and new_name, ending in .png or .gif")
+            return tool_result(_http(cfg, "POST", "/api/v1/icons/rename", {"from": name, "to": new}))
+
+        raise AwtrixError("action must be list, generate, upload, delete or rename")
+    except (AwtrixError, PayloadError, ValueError) as exc:
+        return _fail(exc)
+
+
+# -- sound -----------------------------------------------------------------
+def awtrix_sound(args: Dict[str, Any], **_: Any) -> str:
+    """Play or stop audio: stored MP3, melody, RTTTL, speech or radio."""
+    try:
+        cfg = _config(args)
+        action = (args.get("action") or "play").lower()
+
+        if action == "list":
+            if cfg.transport == "mqtt":
+                raise AwtrixError("the audio inventory has no MQTT topic; use HTTP")
+            return tool_result(_http(cfg, "GET", "/api/v1/audio"))
+
+        if action == "stop":
+            if cfg.transport == "mqtt":
+                raise AwtrixError("stopping audio has no MQTT topic; use HTTP")
+            return tool_result(_http(cfg, "POST", "/api/v1/audio/stop"))
+
+        if action != "play":
+            raise AwtrixError("action must be play, stop or list")
+
+        sound: Dict[str, Any] = {}
+        for key in ("file", "rtttl", "song", "speech", "station"):
+            if args.get(key):
+                sound[key] = args[key]
+        if args.get("loop"):
+            sound["loop"] = True
+        if not sound:
+            raise AwtrixError("play needs one of: file, rtttl, song, speech, station")
+
+        if cfg.transport == "mqtt":
+            return tool_result(_mqtt(cfg, "audio/play", sound))
+        return tool_result(_http(cfg, "POST", "/api/v1/audio/play", sound))
     except AwtrixError as exc:
         return _fail(exc)
 
@@ -235,72 +382,104 @@ _TRANSPORT = {
     "description": "Override the configured transport for this call.",
 }
 
+_DISPLAY_KEYS = {
+    "text": {"type": "string", "description": "Text, or a list of {\"text\",\"color\"} fragments."},
+    "text_case": {"type": "string", "enum": ["inherit", "upper", "asTyped"]},
+    "font": {"type": "string", "description": "small, large, matrix-light6 or matrix-chunky8x6."},
+    "color": {"type": "string", "description": 'Colour, e.g. "#FF8800"; sent as textColor because NG 1.3 rejects a bare color field.'},
+    "text_color": {"type": "string", "description": 'Alias of color; also accepts "palette".'},
+    "background_color": {"type": "string", "description": "Background colour."},
+    "text_blink_ms": {"type": "integer", "description": "Blink period in ms; 0 is off."},
+    "text_fade_ms": {"type": "integer", "description": "Fade period in ms; 0 is off."},
+    "text_align": {"type": "string", "enum": ["start", "center", "end"]},
+    "text_offset_x": {"type": "integer", "description": "Shift the text in pixels."},
+    "text_in_front": {"type": "boolean", "description": "Draw text over charts and drawings."},
+    "icon": {"type": "string", "description": "Icon file name or id, e.g. \"2422\" or gate-brown-anim.gif."},
+    "icons": {"type": "array", "items": {"type": "string"}, "description": "Several icons."},
+    "icon_mode": {"type": "string", "enum": ["fixed", "push", "pushOnce"]},
+    "scroll": {"type": "object", "description": "Scroll object, e.g. {\"mode\":\"bounce\",\"speed\":50}."},
+    "palette": {"type": "string", "description": "1-16 colours comma separated, or a palette name such as Lava or Rainbow."},
+    "palette_blend": {"type": "boolean"},
+    "palette_span": {"type": "integer", "description": "Pixels per palette run."},
+    "palette_speed": {"type": "number", "description": "Palette runs per second."},
+    "effect": {"type": "string", "description": "Background effect; names come from awtrix_info capabilities."},
+    "effect_speed": {"type": "number", "description": "0.1-10.0 multiplier."},
+    "overlay": {"type": "string", "description": "rain, snow, drizzle, storm, thunder or frost."},
+    "draw": {"type": "array", "description": "Draw commands, e.g. [[\"rect\",0,0,32,8,\"#202020\"]].", "items": {"type": "array"}},
+    "bar_chart": {"type": "array", "items": {"type": "number"}, "description": "Bar chart values."},
+    "chart_color": {"type": "string"},
+    "chart_autoscale": {"type": "boolean"},
+    "progress": {"type": "integer", "description": "Progress bar 0-100."},
+    "progress_color": {"type": "string"},
+    "progress_track_color": {"type": "string"},
+    "lifetime_ms": {"type": "integer", "description": "How long the app exists, in ms."},
+    "lifetime_expiry": {"type": "string", "enum": ["remove", "mark"]},
+}
+
+_NOTIFY_KEYS = {
+    "duration_ms": {"type": "integer", "description": "How long it stays on screen, in ms. Omit it with hold false for the firmware default."},
+    "hold": {"type": "boolean", "description": "true keeps it until dismissed; false lets it expire."},
+    "stack": {"type": "boolean", "description": "true queues it; false interrupts what is on screen."},
+    "wakeup": {"type": "boolean", "description": "Wake the display for this message."},
+    "sound": {"type": "object", "description": "Sound object: {\"file\"|\"rtttl\"|\"song\"|\"speech\"|\"station\"}."},
+    "repeat": {"type": "integer", "description": "Repeat count; 0 is off."},
+    "name": {"type": "string", "description": "Name, so it can be dismissed later."},
+}
+
 NOTIFY_SCHEMA = _schema(
     "awtrix_notify",
-    "Show a notification on an AWTRIX NG clock. It interrupts the app rotation and "
-    "disappears after its duration unless held.",
-    {
-        "text": {"type": "string", "description": "Text to show."},
-        "color": {"type": "string", "description": 'Colour, e.g. "#FF8800". Sent as textColor: NG 1.3 rejects a bare "color" field.'},
-        "icon": {"type": "string", "description": "Icon id from the clock's icon set, e.g. \"2422\"."},
-        "duration_ms": {"type": "integer", "description": "Visible duration in milliseconds (default 5000-ish device value)."},
-        "hold": {"type": "boolean", "description": "Keep it on screen until dismissed."},
-        "stack": {"type": "boolean", "description": "Queue it instead of replacing the current notification."},
-        "wakeup": {"type": "boolean", "description": "Wake the display for this notification."},
-        "sound": {"type": "string", "description": "Stored sound name, or an RTTTL string handled by the device."},
-        "name": {"type": "string", "description": "Notification name, used to dismiss it later."},
-        "repeat": {"type": "integer", "description": "0 turns repeating off (AWTRIX 3 used -1)."},
-        "effect": {"type": "string", "description": "Background effect name; valid names come from awtrix_info capabilities."},
-        "overlay": {"type": "string", "description": "Weather overlay; \"\" clears it."},
-        "transport": _TRANSPORT,
-    },
-    ["text"],
-)
+    "Show a notification on an AWTRIX NG clock: text, colour, icon, effect, chart, drawing, "
+    "sound, and whether it stays on screen (hold) or expires (duration_ms).",
+    {**_DISPLAY_KEYS, **_NOTIFY_KEYS, "transport": _TRANSPORT}, ["text"])
 
 APP_SCHEMA = _schema(
     "awtrix_app",
-    "Create, update or delete a pushed app: it stays in the rotation instead of interrupting it.",
-    {
-        "name": {"type": "string", "description": "App name, [A-Za-z0-9_-]{1,32}."},
-        "action": {"type": "string", "enum": ["set", "delete"], "description": "Default set."},
-        "text": {"type": "string", "description": "Text to show."},
-        "color": {"type": "string", "description": "Colour."},
-        "icon": {"type": "string", "description": "Icon id."},
-        "draw": {"type": "array", "description": "Draw commands as arrays, e.g. [[\"pixel\",3,4,\"#FF0000\"]]."},
-        "duration_ms": {"type": "integer", "description": "How long this frame is shown, in milliseconds."},
-        "lifetime_ms": {"type": "integer", "description": "How long the app exists, in milliseconds."},
-        "lifetimeExpiry": {"type": "string", "enum": ["remove", "mark"], "description": "What happens when the lifetime ends."},
-        "effect": {"type": "string", "description": "Background effect name."},
-        "overlay": {"type": "string", "description": "Weather overlay."},
-        "palette": {"type": "string", "description": "Palette name shared by the app."},
-        "repeat": {"type": "integer", "description": "Repeat count; 0 is off."},
-        "transport": _TRANSPORT,
-    },
-    ["name"],
-)
+    "Manage pushed apps: set one that stays in the rotation with every display key, delete it, "
+    "or reorder the rotation.",
+    {"name": {"type": "string", "description": "App name, [A-Za-z0-9_-]{1,32}."},
+     "action": {"type": "string", "enum": ["set", "delete", "order"], "description": "Default set."},
+     "order": {"type": "array", "items": {"type": "string"}, "description": "For action=order: app names in order."},
+     **_DISPLAY_KEYS, "transport": _TRANSPORT}, ["action"])
 
 CONTROL_SCHEMA = _schema(
     "awtrix_control",
-    "Control the clock: power, brightness, weather overlay, app rotation, active app, "
-    "dismiss the live notification, or reboot.",
-    {
-        "action": {
-            "type": "string",
-            "enum": ["power", "brightness", "overlay", "next", "previous", "switch", "dismiss", "reboot"],
-        },
-        "value": {"type": "string", "description": "Needed by power (true/false), brightness (0-255), overlay (name or empty) and switch (app name)."},
-        "transport": _TRANSPORT,
-    },
-    ["action"],
-)
+    "Control the clock: power, brightness, overlay, rotation, active app, dismiss, sleep, "
+    "reboot, mood light and the three indicators.",
+    {"action": {"type": "string", "enum": ["power", "brightness", "overlay", "next", "previous",
+                                           "switch", "dismiss", "sleep", "reboot", "moodlight", "indicator"]},
+     "value": {"type": "string", "description": "power true/false · brightness 0-255 · overlay name or empty · switch app name · dismiss name or active · sleep ms · moodlight colour or off · indicator 1-3"},
+     "color": {"type": "string", "description": "For indicator: colour, or off."},
+     "blink_ms": {"type": "integer", "description": "For indicator: blink period."},
+     "fade_ms": {"type": "integer", "description": "For indicator: fade period."},
+     "brightness": {"type": "integer", "description": "For moodlight: 0-255."},
+     "transport": _TRANSPORT}, ["action"])
 
 INFO_SCHEMA = _schema(
     "awtrix_info",
-    "Read the clock's state: device, settings, capabilities (valid effect and overlay "
-    "names), or the active app.",
-    {
-        "what": {"type": "string", "enum": ["device", "settings", "capabilities", "app"]},
-        "transport": _TRANSPORT,
-    },
-    [],
-)
+    "Read the clock: device, settings, capabilities (valid effects, overlays, palettes, fonts), "
+    "active app, app list, icons or audio.",
+    {"what": {"type": "string", "enum": ["device", "settings", "capabilities", "app", "apps", "icons", "audio"]},
+     "transport": _TRANSPORT}, [])
+
+ICONS_SCHEMA = _schema(
+    "awtrix_icons",
+    "Icons on the clock: list them, generate one from a shape (check, cross, alert, heart, dot, "
+    "arrows, border, barsN), upload a PNG/GIF, rename or delete.",
+    {"action": {"type": "string", "enum": ["list", "generate", "upload", "delete", "rename"]},
+     "shape": {"type": "string", "description": "For generate: check, cross, alert, heart, dot, arrow_up/down/left/right, border, barsN."},
+     "color": {"type": "string", "description": "For generate: colour, e.g. #FF0000."},
+     "name": {"type": "string", "description": "Icon file name (generate adds .png); current name for delete and rename."},
+     "new_name": {"type": "string", "description": "For rename."},
+     "path": {"type": "string", "description": "For upload: local path to a PNG or GIF."}}, ["action"])
+
+SOUND_SCHEMA = _schema(
+    "awtrix_sound",
+    "Audio: play a stored MP3, a melody, an RTTTL string, speech or a radio station; stop; list.",
+    {"action": {"type": "string", "enum": ["play", "stop", "list"]},
+     "file": {"type": "string", "description": "Stored MP3 or melody name."},
+     "rtttl": {"type": "string", "description": "RTTTL string, up to 512 chars."},
+     "song": {"type": "string", "description": "Synth song text."},
+     "speech": {"type": "string", "description": "Text to read aloud (needs a voice)."},
+     "station": {"type": "string", "description": "Radio station name, index or stream URL."},
+     "loop": {"type": "boolean", "description": "Repeat until stopped."},
+     "transport": _TRANSPORT}, ["action"])

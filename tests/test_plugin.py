@@ -274,10 +274,56 @@ def test_config_errors() -> None:
     check("explicit transport wins", T._config({"transport": "mqtt"}).transport == "mqtt")
 
 
+def test_hold_and_lifetime() -> None:
+    server = start_http()
+    set_env(AWTRIX_HOST=f"127.0.0.1:{server.server_port}")
+    out = json_of(T.awtrix_notify({"text": "sticky", "hold": True}))
+    body = json.loads(server.calls[-1]["body"])
+    check("hold: sent", body.get("hold") is True, str(body))
+    check("hold: stays", out.get("stays") is True, str(out))
+    out = json_of(T.awtrix_notify({"text": "brief", "duration_ms": 3000}))
+    body = json.loads(server.calls[-1]["body"])
+    check("duration: sent", body.get("durationMs") == 3000, str(body))
+    check("duration: does not stay", out.get("stays") is False, str(out))
+    server.shutdown()
+
+
+def test_palette_and_effects() -> None:
+    server = start_http()
+    set_env(AWTRIX_HOST=f"127.0.0.1:{server.server_port}")
+    T.awtrix_app({"name": "hot", "text": "OVERHEAT", "palette": "#FFFF00,#FF0000",
+                  "effect": "Matrix", "effect_speed": 0.5, "text_color": "palette",
+                  "progress": 72, "bar_chart": [3, 5, 2]})
+    body = json.loads(server.calls[-1]["body"])
+    check("palette: comma list becomes stops", body.get("palette") == ["#FFFF00", "#FF0000"], str(body))
+    check("effect: sent", body.get("effect") == "Matrix" and body.get("effectSpeed") == 0.5, str(body))
+    check("progress: sent", body.get("progress") == 72, str(body))
+    check("chart: sent", body.get("barChart") == [3, 5, 2], str(body))
+    server.shutdown()
+
+
+def test_canvas_png() -> None:
+    from awtrix import awtrix_canvas as c
+    grid = c.draw_shape("check", (255, 0, 0))
+    png = c.encode_png(grid)
+    check("png: signature", png.startswith(b"\x89PNG\r\n\x1a\n"))
+    check("png: has payload", len(png) > 60, str(len(png)))
+    lit = sum(1 for row in grid for pixel in row if pixel[3])
+    check("check shape: draws", lit > 5, str(lit))
+    check("preview: 8 rows", len(c.preview(grid).splitlines()) == 8)
+    try:
+        c.draw_shape("nope", (0, 0, 0))
+        rejected = False
+    except ValueError:
+        rejected = True
+    check("shape: unknown rejected", rejected)
+
+
 def main() -> int:
     for test in (test_http_notify, test_http_rejection, test_http_legacy_route,
                  test_http_app_and_control, test_mqtt_notify, test_mqtt_app_delete_and_retained,
-                 test_config_errors):
+                 test_config_errors, test_hold_and_lifetime, test_palette_and_effects,
+                 test_canvas_png):
         print(f"\n== {test.__name__}")
         test()
     print("\n%d failure(s)" % len(FAILURES))

@@ -1,20 +1,43 @@
 # awtrix
 
-Cuatro herramientas para mandar mensajes y apps fijas a un reloj AWTRIX NG
-(Ulanzi TC001/TC002), por HTTP o por MQTT, y para leer su estado.
+Control completo de un reloj AWTRIX NG (Ulanzi TC001/TC002) desde Hermes: avisos
+que permanecen o caducan, apps fijas, efectos, paletas, gráficos, barras de
+progreso, dibujo, sonido, indicadores, luz ambiental, brillo e iconos.
 
-Habla solo la API v1 de NG. Las rutas de AWTRIX 3 no se traducen: cuando llega un
-404 o un 422, el mensaje de error dice qué ruta o qué clave ha fallado, en vez de
-dejar un fallo mudo.
+Habla solo la API v1 de NG. Las rutas de AWTRIX 3 no se traducen: un 404 o un 422
+llega con el campo culpable, en vez de un fallo mudo.
 
 ## Herramientas
 
-| Herramienta | Qué hace | HTTP | MQTT |
-|---|---|---|---|
-| `awtrix_notify` | Aviso efímero que interrumpe la rotación | `POST /api/v1/notifications` | `<prefijo>/cmd/notify` |
-| `awtrix_app` | App fija que entra en la rotación, o la borra | `PUT /api/v1/apps/pushed/<n>` · `DELETE /api/v1/apps/<n>` | `cmd/apps/pushed/<n>` (vacío borra) |
-| `awtrix_control` | Encendido, brillo, overlay, siguiente/anterior, cambiar app, descartar aviso, reiniciar | `/api/v1/display`, `/settings`, `/apps/...` | `cmd/display`, `cmd/settings`, `cmd/apps/switch` |
-| `awtrix_info` | Estado del dispositivo, ajustes, capacidades o app activa | `GET /api/v1/...` | topics retenidos `state/...` |
+| Herramienta | Qué hace |
+|---|---|
+| `awtrix_notify` | Aviso efímero. `hold: true` lo deja hasta descartarlo; `duration_ms` fija cuánto dura. Admite icono, color, efecto, sonido, gráfico, dibujo y `stack`. |
+| `awtrix_app` | App fija en la rotación (`set`), la borra (`delete`) o reordena (`order`). Lleva todas las claves de visualización y `lifetime_ms`. |
+| `awtrix_control` | `power`, `brightness`, `overlay`, `next`, `previous`, `switch`, `dismiss`, `sleep`, `reboot`, `moodlight`, `indicator`. |
+| `awtrix_info` | `device`, `settings`, `capabilities`, `app`, `apps`, `icons`, `audio`. |
+| `awtrix_icons` | `list`, `generate` (formas 32x8), `upload` (GIF o JPEG), `rename`, `delete`. |
+| `awtrix_sound` | `play` (MP3 guardado, melodía, RTTTL, voz, radio), `stop`, `list`. |
+
+Claves de visualización que aceptan `notify` y `app`: `text`, `text_case`,
+`font`, `color` (se envía como `textColor`), `background_color`,
+`text_blink_ms`, `text_fade_ms`, `text_align`, `text_offset_x`, `text_in_front`,
+`icon`, `icons`, `icon_mode`, `scroll`, `palette`, `palette_blend`,
+`palette_span`, `palette_speed`, `effect`, `effect_speed`, `overlay`, `draw`,
+`bar_chart`, `chart_color`, `chart_autoscale`, `progress`, `progress_color`,
+`progress_track_color`, `lifetime_ms`, `lifetime_expiry`.
+
+`palette` acepta un nombre (`Lava`, `Rainbow`, …) o una lista de hasta 16 colores
+separados por comas.
+
+## Permanecer o irse
+
+| Quieres | Pasa |
+|---|---|
+| Que se quede hasta descartarlo | `hold: true` |
+| Que dure N milisegundos | `duration_ms: 8000` |
+| Que desaparezca solo, valor del firmware | no pases ninguno de los dos |
+
+La respuesta incluye `stays`, que dice cuál de los tres casos se ha aplicado.
 
 ## Configuración
 
@@ -41,26 +64,35 @@ AWTRIX_TRANSPORT=auto
 
 Reglas que aplica el plugin:
 
-- El prefijo MQTT es obligatorio. Si se deja vacío, el reloj usa su uid (la MAC)
-  y desde aquí no se puede adivinar; el plugin lo rechaza en vez de publicar al
-  vacío.
+- El prefijo MQTT es obligatorio. Si se deja vacío, el reloj usa su uid y desde
+  aquí no se puede adivinar; el plugin lo rechaza en vez de publicar al vacío.
 - TLS siempre verifica el certificado. Para un broker con certificado propio,
-  se pasa la CA en `AWTRIX_MQTT_CA`; no hay interruptor para desactivar la
+  la CA va en `AWTRIX_MQTT_CA`; no hay interruptor para desactivar la
   verificación.
 - `awtrix_info` por MQTT lee los topics retenidos (`state/device`,
-  `state/settings`, `state/capabilities`, `state/apps/active`). El firmware no
-  expone más lectura por MQTT: lo demás es HTTP.
+  `state/settings`, `state/capabilities`, `state/apps/active`). Lo demás es HTTP.
+
+## Iconos
+
+El firmware acepta **GIF o JPEG**, no PNG: a un PNG contesta
+`415 unsupportedMediaType, "expected GIF or JPEG"`.
+
+`generate` dibuja una forma en 32x8 y la codifica como GIF89a con índice
+transparente, sin dependencias. Formas: `check`, `cross`, `alert`, `heart`,
+`dot`, `arrow_up`, `arrow_down`, `arrow_left`, `arrow_right`, `border`,
+`bars<N>`. La respuesta trae el nombre, el tamaño y una vista previa en texto de
+8 filas.
+
+`upload` sube un GIF o JPEG propio a `/ICONS`. `list` muestra lo que hay y el
+espacio usado; el almacenamiento es compartido con melodías y scripts.
 
 ## Confirmación de entrega
 
-`awtrix_notify` y `awtrix_app` por MQTT se suscriben a `<topic>/result` antes de
-publicar y esperan la respuesta del reloj. El resultado distingue las dos cosas
-que importan:
+Por MQTT, `notify` y `app` se suscriben a `<topic>/result` antes de publicar:
 
 - `published: true, confirmed: true` — el reloj vio el comando y contestó.
 - `published: true, confirmed: false` — el broker aceptó, pero el reloj no
-  contestó. Casi siempre es un topic mal escrito: NG no responde a topics que no
-  reconoce.
+  contestó. Casi siempre es un topic mal escrito.
 
 ## Pruebas
 
@@ -68,12 +100,10 @@ que importan:
 python3 tests/test_plugin.py
 ```
 
-24 comprobaciones contra dos dobles locales: un servidor HTTP que registra la
-petición y un broker MQTT mínimo que acepta CONNECT, SUBSCRIBE y PUBLISH, y
-contesta en `<topic>/result` como hace el reloj. No hace falta ni reloj ni
-broker reales.
-
-Validación con el propio Hermes:
+Comprobaciones contra dos dobles locales: un servidor HTTP que registra la
+petición y un broker MQTT mínimo que contesta en `<topic>/result` como el reloj.
+Cubren rutas, payloads, `hold`, paletas, efectos, el GIF generado y los errores
+de configuración. No hace falta ni reloj ni broker reales.
 
 ```sh
 hermes plugins doctor ~/.hermes/profiles/development/plugins/awtrix
@@ -81,9 +111,11 @@ hermes plugins doctor ~/.hermes/profiles/development/plugins/awtrix
 
 ## Límites conocidos
 
-- `awtrix_info` con `app` por HTTP usa `GET /api/v1/apps/active`; el resto son
-  rutas verificadas en la documentación de NG.
-- `draw` se pasa tal cual: son arrays con nombre (`["pixel",x,y,"#F00"]`), no
-  los objetos con códigos de AWTRIX 3.
-- Sin `AWTRIX_MQTT_TLS=1` la conexión al broker va en claro. En una LAN propia
-  es aceptable; fuera de ella, no.
+- **Iconos: GIF o JPEG.** PNG se rechaza con 415.
+- `draw` se pasa tal cual: arrays con nombre (`["pixel",x,y,"#F00"]`), no los
+  objetos con códigos de AWTRIX 3.
+- La app activa se lee de `device.currentApp`: `GET /api/v1/apps/active` no
+  existe (solo `PUT`).
+- Reordenar la rotación (`order`) y la gestión de iconos son solo HTTP.
+- Sin `AWTRIX_MQTT_TLS=1` la conexión al broker va en claro. En una LAN propia es
+  aceptable; fuera de ella, no.

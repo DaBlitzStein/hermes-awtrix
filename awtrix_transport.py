@@ -171,6 +171,37 @@ def http_request(cfg: Config, method: str, path: str, payload: Optional[dict] = 
         raise AwtrixError(f"the clock at {cfg.http_base} did not answer in {timeout:.0f}s") from exc
 
 
+def http_upload(cfg: Config, path: str, filename: str, content: bytes,
+                content_type: str = "image/png", timeout: float = 25.0) -> Tuple[int, str]:
+    """POST one file as multipart/form-data. The firmware ignores the field name."""
+    assert cfg.http_base
+    boundary = "----hermesawtrix" + os.urandom(8).hex()
+    body = bytearray()
+    body += b"--" + boundary.encode() + b"\r\n"
+    body += f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode()
+    body += f"Content-Type: {content_type}\r\n\r\n".encode()
+    body += content + b"\r\n"
+    body += b"--" + boundary.encode() + b"--\r\n"
+
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+    }
+    if cfg.http_user:
+        token = base64.b64encode(f"{cfg.http_user}:{cfg.http_pass or ''}".encode()).decode()
+        headers["Authorization"] = "Basic " + token
+
+    request = urllib.request.Request(cfg.http_base + path, data=bytes(body),
+                                     headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+    except urllib.error.URLError as exc:
+        raise AwtrixError(f"cannot reach the clock at {cfg.http_base}: {exc.reason}") from exc
+
+
 def explain_http_failure(status: int, body: str, path: str) -> str:
     """Turn a status + body into one sentence that names the real cause."""
     legacy = _LEGACY_ROUTES.get(path.split("?")[0])

@@ -1,9 +1,8 @@
-"""awtrix — notifications and pushed apps for an AWTRIX NG clock.
+"""awtrix — notifications, apps, icons and control for an AWTRIX NG clock.
 
-Four tools over one transport layer: `awtrix_notify`, `awtrix_app`,
-`awtrix_control` and `awtrix_info`. HTTP and MQTT are both supported, and the
-tools report whether the clock answered (`confirmed`) instead of assuming a
-publish landed.
+Six tools over one transport layer: `awtrix_notify`, `awtrix_app`,
+`awtrix_control`, `awtrix_info`, `awtrix_icons` and `awtrix_sound`. HTTP and
+MQTT are both supported; the MQTT path reports whether the clock itself answered.
 """
 
 from __future__ import annotations
@@ -17,6 +16,8 @@ _TOOLS = (
     ("awtrix_app", _t.APP_SCHEMA, _t.awtrix_app, "🧩"),
     ("awtrix_control", _t.CONTROL_SCHEMA, _t.awtrix_control, "🎛️"),
     ("awtrix_info", _t.INFO_SCHEMA, _t.awtrix_info, "ℹ️"),
+    ("awtrix_icons", _t.ICONS_SCHEMA, _t.awtrix_icons, "🎨"),
+    ("awtrix_sound", _t.SOUND_SCHEMA, _t.awtrix_sound, "🔔"),
 )
 
 
