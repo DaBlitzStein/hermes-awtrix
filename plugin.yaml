@@ -1,7 +1,7 @@
 name: awtrix
 label: AWTRIX
 kind: standalone
-version: 0.4.0
+version: 0.5.0
 author: DaBlitzStein
 homepage: https://github.com/DaBlitzStein/hermes-awtrix
 description: >
@@ -35,6 +35,133 @@ provides_hooks:
   - agent_loop_stopped
   - post_compaction
   - post_curator_run
+config_schema:
+  notifications_muted:
+    type: boolean
+    default: false
+    description: "Silence every system notification without losing the per-category choice"
+  notifications_min_interval_s:
+    type: number
+    default: 3.0
+    description: "Seconds between two notifications of the same category"
+  max_chars:
+    type: number
+    default: 20
+    description: "Longest text a mood template may render; the panel fits about eight comfortably"
+  # Which Hermes events reach the clock
+  notify_attention:
+    type: boolean
+    default: true
+    description: "Send attention events to the clock"
+  notify_session:
+    type: boolean
+    default: false
+    description: "Send session events to the clock"
+  notify_message:
+    type: boolean
+    default: false
+    description: "Send message events to the clock"
+  notify_tools:
+    type: boolean
+    default: false
+    description: "Send tools events to the clock"
+  notify_errors:
+    type: boolean
+    default: false
+    description: "Send errors events to the clock"
+  notify_kanban:
+    type: boolean
+    default: false
+    description: "Send kanban events to the clock"
+  notify_subagent:
+    type: boolean
+    default: false
+    description: "Send subagent events to the clock"
+  notify_interrupt:
+    type: boolean
+    default: false
+    description: "Send interrupt events to the clock"
+  notify_compact:
+    type: boolean
+    default: false
+    description: "Send compact events to the clock"
+  notify_curator:
+    type: boolean
+    default: false
+    description: "Send curator events to the clock"
+  # Moods: what is shown, with a template and a GIF icon
+  mood_happy_template:
+    type: string
+    default: "{{text}}"
+    description: "happy: template; {text}, {detail} and {source} are filled in"
+  mood_happy_icon:
+    type: string
+    default: "gen-check.gif"
+    description: "happy: a .gif from /ICONS (JPEG also works; PNG is rejected). See 'hermes awtrix icons'"
+  mood_happy_color:
+    type: string
+    default: "#00FF00"
+    description: "happy: text colour, e.g. #FFFFFF"
+  mood_angry_template:
+    type: string
+    default: "{{text}}"
+    description: "angry: template; {text}, {detail} and {source} are filled in"
+  mood_angry_icon:
+    type: string
+    default: "gen-flames.gif"
+    description: "angry: a .gif from /ICONS (JPEG also works; PNG is rejected). See 'hermes awtrix icons'"
+  mood_angry_color:
+    type: string
+    default: "#FFFFFF"
+    description: "angry: text colour, e.g. #FFFFFF"
+  mood_sad_template:
+    type: string
+    default: "{{text}}"
+    description: "sad: template; {text}, {detail} and {source} are filled in"
+  mood_sad_icon:
+    type: string
+    default: "gen-alert.gif"
+    description: "sad: a .gif from /ICONS (JPEG also works; PNG is rejected). See 'hermes awtrix icons'"
+  mood_sad_color:
+    type: string
+    default: "#111111"
+    description: "sad: text colour, e.g. #FFFFFF"
+  mood_busy_template:
+    type: string
+    default: "{{text}}"
+    description: "busy: template; {text}, {detail} and {source} are filled in"
+  mood_busy_icon:
+    type: string
+    default: ""
+    description: "busy: a .gif from /ICONS (JPEG also works; PNG is rejected). See 'hermes awtrix icons'"
+  mood_busy_color:
+    type: string
+    default: "#00AAFF"
+    description: "busy: text colour, e.g. #FFFFFF"
+  mood_party_template:
+    type: string
+    default: "{{text}}"
+    description: "party: template; {text}, {detail} and {source} are filled in"
+  mood_party_icon:
+    type: string
+    default: "gen-confetti.gif"
+    description: "party: a .gif from /ICONS (JPEG also works; PNG is rejected). See 'hermes awtrix icons'"
+  mood_party_color:
+    type: string
+    default: "#FFFFFF"
+    description: "party: text colour, e.g. #FFFFFF"
+  mood_plain_template:
+    type: string
+    default: "{{text}}"
+    description: "plain: template; {text}, {detail} and {source} are filled in"
+  mood_plain_icon:
+    type: string
+    default: ""
+    description: "plain: a .gif from /ICONS (JPEG also works; PNG is rejected). See 'hermes awtrix icons'"
+  mood_plain_color:
+    type: string
+    default: "#FFFFFF"
+    description: "plain: text colour, e.g. #FFFFFF"
 optional_env:
   - name: AWTRIX_HOST
     description: "Clock address for HTTP, e.g. 192.0.2.10 or http://awtrixng-a1b2c3.local"

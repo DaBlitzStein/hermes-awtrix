@@ -120,6 +120,46 @@ Variables: `AWTRIX_WEBHOOK_PORT` (0 lo apaga), `AWTRIX_WEBHOOK_BIND` (por defect
 `127.0.0.1`) y `AWTRIX_WEBHOOK_TOKEN`. **Sin token no arranca**: es preferible un
 webhook apagado a uno abierto.
 
+## Dónde se configura todo
+
+Dos capas, y la de Hermes manda:
+
+| Capa | Dónde | Para qué |
+|---|---|---|
+| Configuración de Hermes | `hermes plugins config awtrix` | lo que se toca a diario: silenciar, intervalo, categorías activas, plantilla, color e icono de cada estado |
+| `templates.json` / `notifications.json` | `plugin-data/awtrix/` | los ajustes finos que el manifiesto no declara: `hold`, duración, efecto, `text_in_front`, sonido |
+
+El editor de Hermes muestra 31 campos declarados en el manifiesto, con su valor
+actual y una descripción. Lo que se escriba ahí gana sobre el JSON, así que el
+editor y el CLI nunca discrepan.
+
+Los iconos se eligen entre los GIF que ya están en el reloj:
+
+```sh
+hermes awtrix icons
+```
+
+Lista lo que hay en `/ICONS` con su tamaño. Solo valen `.gif` y `.jpg`; el
+firmware rechaza PNG con `415 expected GIF or JPEG`.
+
+## Fondos animados
+
+El generador hace GIF de varios fotogramas, así que un fondo de llamas o de
+confeti es un icono animado de 32x8 con el texto encima:
+
+```sh
+# desde el agente
+awtrix_icons(action="generate", shape="flames", frames=10, delay_ms=70)
+```
+
+Luego se usa como fondo: `icon`, `icon_mode: fixed` y `text_in_front: true`. Los
+estados `angry` y `party` ya vienen así —llamas y confeti— con el texto en blanco
+encima. El firmware no trae un efecto de fuego entre sus 19; el fuego real es
+este GIF.
+
+Formas animadas: `flames` y `confetti`. Estáticas: `check`, `cross`, `alert`,
+`heart`, `dot`, las cuatro flechas, `border` y `barsN`.
+
 ## Configuración
 
 En el `.env` del perfil (`~/.hermes/profiles/<perfil>/.env`):

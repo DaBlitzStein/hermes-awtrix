@@ -17,7 +17,7 @@ from . import awtrix_tools as T
 USAGE = (
     "awtrix list | on <category> | off <category> | mute | unmute | "
     "set <category> key=value ... | test <category> | mood [name] [text] | "
-    "template <mood> <template>"
+    "template <mood> <template> | icons"
 )
 
 SETTABLE = {"color", "icon", "hold", "duration_ms"}
@@ -104,12 +104,34 @@ def test_mood(mood: str, text: Optional[str] = None) -> str:
 
 
 def set_template(mood: str, template: str) -> str:
+    from . import awtrix_config
     data = awtrix_moods.load(prefs_mod.data_dir())
     if mood not in data["moods"]:
         return f"unknown mood: {mood}. Known: {', '.join(sorted(data['moods']))}"
-    data["moods"][mood]["template"] = template
-    awtrix_moods.save(prefs_mod.data_dir(), data)
-    return f"{mood} template: {template}"
+    try:
+        awtrix_config.set(f"mood_{mood}_template", template)
+        return f"{mood} template: {template} (Hermes config)"
+    except Exception:
+        data["moods"][mood]["template"] = template
+        awtrix_moods.save(prefs_mod.data_dir(), data)
+        return f"{mood} template: {template} (templates.json)"
+
+
+def list_icons() -> str:
+    out = json.loads(T.awtrix_info({"what": "icons"}))
+    if out.get("error"):
+        return f"icons: {out['error']}"
+    try:
+        files = json.loads(out.get("response", "{}")).get("files", [])
+    except json.JSONDecodeError:
+        return "icons: respuesta inesperada del reloj"
+    usable = [f for f in files if str(f.get("name", "")).lower().endswith((".gif", ".jpg", ".jpeg"))]
+    if not usable:
+        return "no hay iconos .gif/.jpg en el reloj; genera uno con `awtrix_moods` o awtrix_icons"
+    lines = ["iconos compatibles en /ICONS:"]
+    for entry in usable:
+        lines.append(f"  {entry['name']:<30} {entry.get('size', 0):>7} B")
+    return "\n".join(lines)
 
 
 def run(raw: str) -> str:
@@ -142,6 +164,8 @@ def run(raw: str) -> str:
             if not rest:
                 return "\n".join(awtrix_moods.menu_lines(prefs_mod.data_dir()))
             return test_mood(rest[0].lower(), " ".join(rest[1:]) or None)
+        if action == "icons":
+            return list_icons()
         if action == "template":
             if len(rest) < 2:
                 return "usage: awtrix template <mood> <template with {{text}}>"
@@ -155,7 +179,7 @@ def run(raw: str) -> str:
 def setup_cli(parser) -> None:
     parser.add_argument("action", nargs="?", default="list",
                         choices=["list", "on", "off", "set", "test", "mute", "unmute",
-                                 "mood", "template"])
+                                 "mood", "template", "icons"])
     parser.add_argument("category", nargs="?", help="category name (see `hermes awtrix list`)")
     parser.add_argument("values", nargs="*", help="for set: key=value pairs")
 

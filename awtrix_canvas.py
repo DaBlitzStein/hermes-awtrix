@@ -171,36 +171,30 @@ def encode_png(grid: Sequence[Sequence[Tuple[int, int, int, int]]]) -> bytes:
             + chunk(b"IEND", b""))
 
 
-def encode_gif(grid: Sequence[Sequence[Tuple[int, int, int, int]]]) -> bytes:
-    """Encode the grid as a 2-colour GIF89a with a transparent index.
+def _quantise(pixel: Tuple[int, int, int, int]) -> Tuple[int, int, int]:
+    return (pixel[0] // 32 * 32, pixel[1] // 32 * 32, pixel[2] // 32 * 32)
 
-    AWTRIX answers "expected GIF or JPEG" to a PNG icon, so GIF is the format
-    that actually lands in /ICONS. The LZW stream is emitted uncompressed — a
-    clear code every two pixels keeps the code width at three bits — which is
-    valid and far smaller than a full compressor here.
-    """
-    height = len(grid)
-    width = len(grid[0]) if height else 0
 
-    # Index 0: transparent. Index 1: the shape's colour (first lit pixel wins).
-    colour = (255, 255, 255)
-    for row in grid:
-        for pixel in row:
-            if pixel[3]:
-                colour = (pixel[0], pixel[1], pixel[2])
-                break
-        else:
-            continue
-        break
+def _gif_palette(grids: Sequence[Sequence[Sequence[Tuple[int, int, int, int]]]]):
+    colours: List[Tuple[int, int, int]] = []
+    for grid in grids:
+        for row in grid:
+            for pixel in row:
+                if pixel[3]:
+                    value = _quantise(pixel)
+                    if value not in colours:
+                        colours.append(value)
+    return colours[:7]          # index 0 is the transparent slot
 
-    palette = bytes([0, 0, 0, colour[0], colour[1], colour[2]])
-    indices = [1 if pixel[3] else 0 for row in grid for pixel in row]
 
-    clear, end = 4, 5
+def _lzw(indices: Sequence[int], min_code: int) -> bytes:
+    """Uncompressed LZW: a clear code every two pixels keeps the width fixed."""
+    clear, end = 1 << min_code, (1 << min_code) + 1
+    width = min_code + 1
     bits: List[int] = []
 
     def emit(code: int) -> None:
-        for shift in range(3):          # 2^2 colours -> 3-bit codes
+        for shift in range(width):
             bits.append((code >> shift) & 1)
 
     emit(clear)
@@ -208,7 +202,7 @@ def encode_gif(grid: Sequence[Sequence[Tuple[int, int, int, int]]]) -> bytes:
         emit(indices[position])
         if position + 1 < len(indices):
             emit(indices[position + 1])
-        emit(clear)                      # resets the dictionary: codes stay 3 bits
+        emit(clear)
     emit(end)
 
     packed = bytearray()
@@ -227,16 +221,99 @@ def encode_gif(grid: Sequence[Sequence[Tuple[int, int, int, int]]]) -> bytes:
         blocks.append(len(chunk))
         blocks.extend(chunk)
     blocks.append(0)
+    return bytes(blocks)
 
-    return (b"GIF89a"
-            + struct.pack("<HH", width, height)
-            + bytes([0xF0, 0, 0])                    # GCT present, 2 entries
-            + palette
-            + b"\x21\xF9\x04\x01\x00\x00\x00\x00"     # transparent index 0
-            + b"\x2C" + struct.pack("<HHHH", 0, 0, width, height) + b"\x00"
-            + b"\x02"                                  # LZW minimum code size
-            + bytes(blocks)
-            + b"\x3B")
+
+def encode_gif_frames(grids: Sequence[Sequence[Sequence[Tuple[int, int, int, int]]]],
+                      delay_cs: int = 6, loop: bool = True) -> bytes:
+    """Encode one or more grids as a GIF89a, optionally animated.
+
+    AWTRIX accepts GIF or JPEG for icons and rejects PNG, so this is the format
+    that matters. Colours are quantised to at most seven plus a transparent slot:
+    a 32x8 panel has no use for a 256-colour table.
+    """
+    if not grids:
+        raise ValueError("nothing to encode")
+    height = len(grids[0])
+    width = len(grids[0][0])
+    palette = _gif_palette(grids)
+
+    entries_bits = 1
+    while (1 << (entries_bits + 1)) < len(palette) + 1:
+        entries_bits += 1
+    entries = 1 << (entries_bits + 1)
+    min_code = max(2, entries_bits + 1)
+
+    table = bytearray(b"\x00\x00\x00")
+    for colour in palette:
+        table.extend(bytes(colour))
+    table.extend(b"\x00\x00\x00" * (entries - len(palette) - 1))
+
+    out = bytearray(b"GIF89a")
+    out += struct.pack("<HH", width, height)
+    out += bytes([0x80 | 0x70 | entries_bits, 0, 0])
+    out += table
+    if loop and len(grids) > 1:
+        out += b"\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00"
+
+    lookup = {colour: index + 1 for index, colour in enumerate(palette)}
+    for grid in grids:
+        out += b"\x21\xF9\x04\x01" + struct.pack("<H", delay_cs) + b"\x00\x00"
+        out += b"\x2C" + struct.pack("<HHHH", 0, 0, width, height) + b"\x00"
+        out += bytes([min_code])
+        indices = []
+        for row in grid:
+            for pixel in row:
+                indices.append(lookup.get(_quantise(pixel), 0) if pixel[3] else 0)
+        out += _lzw(indices, min_code)
+    out += b"\x3B"
+    return bytes(out)
+
+
+def encode_gif(grid: Sequence[Sequence[Tuple[int, int, int, int]]]) -> bytes:
+    """Single-frame GIF, kept for the simple shapes."""
+    return encode_gif_frames([grid])
+
+
+def draw_flames(frame: int = 0, total: int = 8) -> List[List[Tuple[int, int, int, int]]]:
+    """A frame of fire: taller in the middle, licking with a per-column phase."""
+    import math
+    import random
+
+    grid = _blank()
+    rng = random.Random(20261212)
+    heights = [rng.uniform(0.45, 1.0) for _ in range(WIDTH)]
+    phases = [rng.uniform(0.0, 6.28) for _ in range(WIDTH)]
+
+    for x in range(WIDTH):
+        wobble = 0.62 + 0.38 * math.sin((frame / max(total, 1)) * 2 * math.pi + phases[x])
+        column = heights[x] * wobble
+        top = HEIGHT - max(1, int(round(column * HEIGHT)))
+        for y in range(top, HEIGHT):
+            depth = (y - top) / max(1, HEIGHT - top)
+            if depth < 0.4:
+                colour = (255, 200, 40)
+            elif depth < 0.75:
+                colour = (255, 110, 20)
+            else:
+                colour = (200, 30, 10)
+            _put(grid, x, y, colour)
+    return grid
+
+
+def draw_confetti(frame: int = 0, total: int = 8) -> List[List[Tuple[int, int, int, int]]]:
+    """A frame of confetti falling at different speeds."""
+    import random
+
+    grid = _blank()
+    colours = [(255, 215, 0), (255, 64, 64), (64, 200, 255), (120, 255, 120)]
+    rng = random.Random(99)
+    pieces = [(rng.randrange(WIDTH), rng.uniform(0.4, 1.6), rng.choice(colours))
+              for _ in range(26)]
+    for x, speed, colour in pieces:
+        y = int((frame * speed + x * 0.7) % HEIGHT)
+        _put(grid, x, y, colour)
+    return grid
 
 
 def preview(grid: Sequence[Sequence[Tuple[int, int, int, int]]], on: str = "#", off: str = ".") -> str:

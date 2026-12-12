@@ -140,7 +140,7 @@ def data_dir() -> Path:
     return path
 
 
-def load(data_dir: Path) -> Dict[str, Any]:
+def _load_file(data_dir: Path) -> Dict[str, Any]:
     """Defaults merged with whatever the file has, so new categories appear."""
     prefs = defaults()
     path = config_path(data_dir)
@@ -155,6 +155,26 @@ def load(data_dir: Path) -> Dict[str, Any]:
     for key, values in (stored.get("categories") or {}).items():
         if key in prefs["categories"] and isinstance(values, dict):
             prefs["categories"][key].update(values)
+    return prefs
+
+
+def load(data_dir: Path) -> Dict[str, Any]:
+    """File + Hermes config: the settings editor wins over the JSON."""
+    prefs = _load_file(data_dir)
+    from . import awtrix_config
+    muted = awtrix_config.get("notifications_muted", None)
+    if muted is not None:
+        prefs["global"]["quiet"] = bool(muted)
+    interval = awtrix_config.get("notifications_min_interval_s", None)
+    if interval is not None:
+        try:
+            prefs["global"]["min_interval_s"] = float(interval)
+        except (TypeError, ValueError):
+            pass
+    for key in prefs["categories"]:
+        value = awtrix_config.get(f"notify_{key}", None)
+        if value is not None:
+            prefs["categories"][key]["enabled"] = bool(value)
     return prefs
 
 

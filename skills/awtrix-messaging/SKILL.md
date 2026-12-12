@@ -78,6 +78,32 @@ user's phrasing when they want it changed, then edit the template:
 A failure that stays on the panel is useful; a success that stays is clutter.
 That is why `angry` holds and `happy` expires.
 
+## Where the look is configured
+
+Hermes's own settings editor is the source of truth for what each mood looks
+like — `hermes plugins config awtrix` shows 31 fields: muted, interval, which
+categories fire, and per mood the template, colour and GIF. It wins over the
+JSON files, so do not edit two places.
+
+To choose a GIF, list what the clock actually has:
+
+```sh
+hermes awtrix icons     # only .gif and .jpg count; PNG is rejected with 415
+```
+
+## Animated backgrounds
+
+The firmware has no fire effect among its 19, so fire is a GIF: `flames` and
+`confetti` are generated as multi-frame icons.
+
+```
+awtrix_icons(action="generate", shape="flames", frames=10, delay_ms=70)
+```
+
+Used as a background with `icon_mode: fixed` and `text_in_front: true`, the
+text sits over the fire. `angry` and `party` already ship that way. Keep the
+text white over footage; a dark colour disappears into the flames.
+
 ## Read what is on it
 
 | Question | Call |

@@ -287,16 +287,24 @@ def awtrix_icons(args: Dict[str, Any], **_: Any) -> str:
             return tool_result(_http(cfg, "GET", "/api/v1/files?dir=/ICONS"))
 
         if action == "generate":
-            shape = str(args.get("shape") or "dot")
+            shape = str(args.get("shape") or "dot").lower()
+            frames = max(1, min(int(args.get("frames") or 8), 16))
+            delay_ms = max(20, min(int(args.get("delay_ms") or 60), 1000))
             colour = canvas.parse_color(str(args.get("color") or "#FFFFFF"))
-            grid = canvas.draw_shape(shape, colour)
-            content = canvas.encode_gif(grid)
+            if shape == "flames":
+                grids = [canvas.draw_flames(index, frames) for index in range(frames)]
+            elif shape == "confetti":
+                grids = [canvas.draw_confetti(index, frames) for index in range(frames)]
+            else:
+                grids = [canvas.draw_shape(shape, colour)]
+            content = canvas.encode_gif_frames(grids, delay_cs=max(2, delay_ms // 10))
             name = _check_name(str(args.get("name") or ("gen-" + shape)), "icon name") + ".gif"
             status, body = http_upload(cfg, "/api/v1/files?dir=/ICONS", name, content)
             if status >= 400:
                 raise AwtrixError(explain_http_failure(status, body, "/api/v1/files"))
             return tool_result({"ok": True, "transport": "http", "status": status, "name": name,
-                                "bytes": len(content), "preview": canvas.preview(grid)})
+                                "bytes": len(content), "frames": len(grids),
+                                "preview": canvas.preview(grids[0])})
 
         if action == "upload":
             source = str(args.get("path") or "")
@@ -496,7 +504,9 @@ ICONS_SCHEMA = _schema(
     "Icons on the clock: list them, generate one from a shape (check, cross, alert, heart, dot, "
     "arrows, border, barsN), upload a PNG/GIF, rename or delete.",
     {"action": {"type": "string", "enum": ["list", "generate", "upload", "delete", "rename"]},
-     "shape": {"type": "string", "description": "For generate: check, cross, alert, heart, dot, arrow_up/down/left/right, border, barsN."},
+     "shape": {"type": "string", "description": "For generate: check, cross, alert, heart, dot, arrow_up/down/left/right, border, barsN, or the animated flames and confetti."},
+     "frames": {"type": "integer", "description": "For animated shapes: number of frames (default 8, max 16)."},
+     "delay_ms": {"type": "integer", "description": "For animated shapes: frame delay in ms (default 60)."},
      "color": {"type": "string", "description": "For generate: colour, e.g. #FF0000."},
      "name": {"type": "string", "description": "Icon file name (generate adds .png); current name for delete and rename."},
      "new_name": {"type": "string", "description": "For rename."},

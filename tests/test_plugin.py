@@ -426,12 +426,35 @@ def test_webhook() -> None:
         awtrix_webhook.T.awtrix_notify = original
 
 
+def test_config_overrides() -> None:
+    import tempfile
+    from pathlib import Path
+    from awtrix import awtrix_config, awtrix_moods, awtrix_prefs
+
+    values = {"notifications_muted": True, "max_chars": 8,
+              "mood_angry_template": "X{{text}}", "notify_session": True}
+    awtrix_config._get = lambda key, default=None: values.get(key, default)  # type: ignore[assignment]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            prefs = awtrix_prefs.load(base)
+            check("config: mute silences", not awtrix_prefs.enabled(prefs, "attention"))
+            check("config: notify_session turns it on", prefs["categories"]["session"]["enabled"] is True)
+            data = awtrix_moods.load(base)
+            check("config: max_chars wins", data["global"]["max_chars"] == 8, str(data["global"]))
+            out = awtrix_moods.build("angry", base, text="ABCDEFGH")
+            check("config: template wins", out["text"].startswith("X"), out["text"])
+            check("config: truncated to 8", len(out["text"]) <= 8, out["text"])
+    finally:
+        awtrix_config._get = None  # type: ignore[assignment]
+
+
 def main() -> int:
     for test in (test_http_notify, test_http_rejection, test_http_legacy_route,
                  test_http_app_and_control, test_mqtt_notify, test_mqtt_app_delete_and_retained,
                  test_config_errors, test_hold_and_lifetime, test_palette_and_effects,
                  test_canvas_png, test_notification_menu, test_bridge_compose,
-                 test_moods, test_webhook):
+                 test_moods, test_webhook, test_config_overrides):
         print(f"\n== {test.__name__}")
         test()
     print("\n%d failure(s)" % len(FAILURES))

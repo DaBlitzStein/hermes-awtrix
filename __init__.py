@@ -38,7 +38,9 @@ def register(ctx) -> None:
             description=schema["description"],
         )
 
-    from . import awtrix_bridge, awtrix_cli, awtrix_prefs
+    from . import awtrix_bridge, awtrix_cli, awtrix_config, awtrix_prefs
+
+    awtrix_config.bind(ctx)
 
     try:
         awtrix_bridge.register(ctx, awtrix_prefs.data_dir())

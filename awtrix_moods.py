@@ -29,8 +29,10 @@ DEFAULT_MOODS: Dict[str, Dict[str, Any]] = {
     "angry": {
         "template": "{{text}}",
         "text": "FALLO",
-        "color": "#FF2020",
-        "icon": "gen-cross.gif",
+        "color": "#FFFFFF",
+        "icon": "gen-flames.gif",
+        "icon_mode": "fixed",
+        "text_in_front": True,
         "hold": True,
         "duration_ms": 0,
         "effect": "",
@@ -39,8 +41,10 @@ DEFAULT_MOODS: Dict[str, Dict[str, Any]] = {
     "sad": {
         "template": "{{text}}",
         "text": "AVISO",
-        "color": "#FFB000",
+        "color": "#111111",
         "icon": "gen-alert.gif",
+        "icon_mode": "",
+        "text_in_front": False,
         "hold": False,
         "duration_ms": 6000,
         "effect": "",
@@ -51,6 +55,8 @@ DEFAULT_MOODS: Dict[str, Dict[str, Any]] = {
         "text": "TRABAJANDO",
         "color": "#00AAFF",
         "icon": "",
+        "icon_mode": "",
+        "text_in_front": False,
         "hold": False,
         "duration_ms": 3000,
         "effect": "Matrix",
@@ -59,11 +65,13 @@ DEFAULT_MOODS: Dict[str, Dict[str, Any]] = {
     "party": {
         "template": "{{text}}",
         "text": "GENIAL",
-        "color": "#FFD700",
-        "icon": "gen-heart.gif",
+        "color": "#FFFFFF",
+        "icon": "gen-confetti.gif",
+        "icon_mode": "fixed",
+        "text_in_front": True,
         "hold": False,
         "duration_ms": 6000,
-        "effect": "Fireworks",
+        "effect": "",
         "sound": "",
     },
     "plain": {
@@ -71,6 +79,8 @@ DEFAULT_MOODS: Dict[str, Dict[str, Any]] = {
         "text": "",
         "color": "#FFFFFF",
         "icon": "",
+        "icon_mode": "",
+        "text_in_front": False,
         "hold": False,
         "duration_ms": 4000,
         "effect": "",
@@ -90,7 +100,7 @@ def defaults() -> Dict[str, Any]:
             "moods": {key: dict(value) for key, value in DEFAULT_MOODS.items()}}
 
 
-def load(data_dir: Path) -> Dict[str, Any]:
+def _load_file(data_dir: Path) -> Dict[str, Any]:
     data = defaults()
     path = config_path(data_dir)
     if not path.exists():
@@ -104,6 +114,26 @@ def load(data_dir: Path) -> Dict[str, Any]:
     for key, value in (stored.get("moods") or {}).items():
         if isinstance(value, dict):
             data["moods"].setdefault(key, {}).update(value)
+    return data
+
+
+def load(data_dir: Path) -> Dict[str, Any]:
+    """File + Hermes config, so the settings editor is the source of truth."""
+    data = _load_file(data_dir)
+    from . import awtrix_config
+
+    limit = awtrix_config.get("max_chars", None)
+    if limit is not None:
+        try:
+            data["global"]["max_chars"] = int(limit)
+        except (TypeError, ValueError):
+            pass
+
+    for mood, entry in data["moods"].items():
+        for field in ("template", "icon", "color"):
+            value = awtrix_config.get(f"mood_{mood}_{field}", None)
+            if value is not None:
+                entry[field] = value
     return data
 
 
@@ -155,6 +185,10 @@ def build(mood: str, data_dir: Path, *, text: Optional[str] = None,
         args["durationMs"] = int(entry["duration_ms"])
     if entry.get("effect"):
         args["effect"] = entry["effect"]
+    if entry.get("icon_mode"):
+        args["iconMode"] = entry["icon_mode"]
+    if entry.get("text_in_front"):
+        args["textInFront"] = True
     if entry.get("sound"):
         args["sound"] = {"file": entry["sound"]}
     return args
